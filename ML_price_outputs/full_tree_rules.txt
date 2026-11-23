@@ -1,0 +1,246 @@
+n= 4097 
+
+node), split, n, deviance, yval
+      * denotes terminal node
+
+   1) root 4097 1.097001e+09  614.7320  
+     2) room_type=Private room,Shared room 2622 1.799566e+08  379.5197  
+       4) quote_nights>=17 1345 3.910016e+06  196.5593  
+         8) host_listing_count>=88 1113 1.483757e+06  181.8744  
+          16) accommodates< 1.5 581 5.469380e+05  172.4962  
+            32) district=Yau Tsim Mong,Wan Chai,Central & Western,Eastern,Sham Shui Po 522 3.936919e+05  170.2703  
+              64) has_washer>=0.5 386 2.832285e+05  166.9952  
+               128) host_listing_count< 283.5 140 9.407514e+04  158.4834  
+                 256) latitude>=22.27925 106 7.585764e+04  155.4409  
+                   512) longitude>=114.1723 25 2.992670e+04  140.9340 *
+                   513) longitude< 114.1723 81 3.904580e+04  159.9184  
+                    1026) quote_nights< 29.5 31 2.167804e+04  154.5771 *
+                    1027) quote_nights>=29.5 50 1.593501e+04  163.2300  
+                      2054) latitude< 22.29284 25 8.267683e+03  161.0232 *
+                      2055) latitude>=22.29284 25 7.423832e+03  165.4368 *
+                 257) latitude< 22.27925 34 1.417741e+04  167.9685 *
+               129) host_listing_count>=283.5 246 1.732375e+05  171.8393  
+                 258) latitude>=22.31227 43 3.454246e+04  156.8235 *
+                 259) latitude< 22.31227 203 1.269459e+05  175.0200  
+                   518) minimum_nights>=30.5 36 2.286360e+04  163.4394 *
+                   519) minimum_nights< 30.5 167 9.821353e+04  177.5165  
+                    1038) longitude>=114.1492 140 6.565842e+04  175.6287  
+                      2076) longitude>=114.1882 34 1.886338e+04  170.9568 *
+                      2077) longitude< 114.1882 106 4.581487e+04  177.1273  
+                        4154) latitude>=22.27892 69 2.075416e+04  174.2465 *
+                        4155) latitude< 22.27892 37 2.342027e+04  182.4995 *
+                    1039) longitude< 114.1492 27 2.946930e+04  187.3048 *
+              65) has_washer< 0.5 136 9.457170e+04  179.5659  
+               130) host_listing_count>=246 104 6.566732e+04  177.2290  
+                 260) has_kitchen>=0.5 70 3.966673e+04  174.2123  
+                   520) host_listing_count>=315.5 40 1.570141e+04  170.0870 *
+                   521) host_listing_count< 315.5 30 2.237697e+04  179.7127 *
+                 261) has_kitchen< 0.5 34 2.405195e+04  183.4400 *
+               131) host_listing_count< 246 32 2.649069e+04  187.1606 *
+            33) district=Kowloon City,Southern 59 1.277777e+05  192.1897  
+              66) has_washer< 0.5 32 9.115099e+03  177.1772 *
+              67) has_washer>=0.5 27 1.029031e+05  209.9822 *
+          17) accommodates>=1.5 532 8.299139e+05  192.1164  
+            34) bedrooms>=0.5 481 7.145748e+05  189.3719  
+              68) longitude< 114.1626 112 1.522357e+05  175.8290  
+               136) longitude>=114.1497 74 5.386702e+04  170.2335  
+                 272) longitude< 114.1547 37 3.659001e+04  166.5324 *
+                 273) longitude>=114.1547 37 1.626336e+04  173.9346 *
+               137) longitude< 114.1497 38 9.153991e+04  186.7255 *
+              69) longitude>=114.1626 369 5.355623e+05  193.4824  
+               138) bathroom_type=unspecified,shared 264 3.214792e+05  188.3167  
+                 276) latitude< 22.31448 226 2.481701e+05  186.2291  
+                   552) has_washer>=0.5 147 1.225660e+05  181.3542  
+                    1104) longitude>=114.1871 40 1.622809e+04  170.7828 *
+                    1105) longitude< 114.1871 107 1.001965e+05  185.3062  
+                      2210) host_listing_count< 283.5 61 4.378080e+04  178.2872  
+                        4420) latitude>=22.2987 31 2.597740e+04  172.9571 *
+                        4421) latitude< 22.2987 30 1.601261e+04  183.7950 *
+                      2211) host_listing_count>=283.5 46 4.942537e+04  194.6139 *
+                   553) has_washer< 0.5 79 1.156106e+05  195.3000  
+                    1106) latitude>=22.2683 36 3.336928e+04  188.7622 *
+                    1107) latitude< 22.2683 43 7.941431e+04  200.7735 *
+                 277) latitude>=22.31448 38 6.646596e+04  200.7329 *
+               139) bathroom_type=private 105 1.893261e+05  206.4705  
+                 278) district=Kowloon City,Sham Shui Po,Southern 42 5.165858e+04  188.2760 *
+                 279) district=Yau Tsim Mong,Wan Chai,Eastern 63 1.144946e+05  218.6002  
+                   558) host_listing_count>=315.5 36 6.769637e+04  212.7919 *
+                   559) host_listing_count< 315.5 27 4.396449e+04  226.3444 *
+            35) bedrooms< 0.5 51 7.754601e+04  218.0008  
+              70) longitude< 114.1804 25 4.623355e+04  213.2844 *
+              71) longitude>=114.1804 26 3.022164e+04  222.5358 *
+         9) host_listing_count< 88 232 1.034789e+06  267.0091  
+          18) district=Yau Tsim Mong,Eastern,Sham Shui Po,Sha Tin 93 3.877448e+05  240.0327  
+            36) accommodates< 1.5 51 1.865472e+05  218.4841  
+              72) has_workspace< 0.5 26 7.778171e+04  197.4846 *
+              73) has_workspace>=0.5 25 8.537601e+04  240.3236 *
+            37) accommodates>=1.5 42 1.487602e+05  266.1988 *
+          19) district=Wan Chai,Central & Western,Islands,Kowloon City,Sai Kung 139 5.340839e+05  285.0581  
+            38) accommodates< 1.5 110 3.155501e+05  275.5585  
+              76) review_scores_rating< 4.785 85 2.220107e+05  267.7936  
+               152) quote_checkin_month=2026-10,2026-11,2027-01 34 8.846753e+04  254.3968 *
+               153) quote_checkin_month=2026-09,2026-12,2027-05,2027-03 51 1.233729e+05  276.7249  
+                 306) host_listing_count< 16.5 26 6.379837e+04  267.2292 *
+                 307) host_listing_count>=16.5 25 5.479202e+04  286.6004 *
+              77) review_scores_rating>=4.785 25 7.098956e+04  301.9592 *
+            39) accommodates>=1.5 29 1.709551e+05  321.0907 *
+       5) quote_nights< 17 1277 8.360269e+07  572.2226  
+        10) longitude>=114.1698 926 4.976566e+07  533.4175  
+          20) quote_lead_days>=1.5 542 2.204579e+07  483.9926  
+            40) accommodates< 3.5 488 1.659348e+07  466.3731  
+              80) number_of_reviews>=10.5 219 3.881172e+06  420.8167  
+               160) number_of_reviews_ltm>=45 47 4.005493e+05  359.1843 *
+               161) number_of_reviews_ltm< 45 172 3.253305e+06  437.6581  
+                 322) quote_checkin_month=2026-09,2027-01,2027-02 111 1.144743e+06  403.4252  
+                   644) beds< 1.5 69 7.930494e+05  382.0923  
+                    1288) property_type=Private room in rental unit,Private room in guesthouse,Private room in serviced apartment 44 4.574972e+05  358.2789 *
+                    1289) property_type=Private room in hostel,Private room in condo,Private room in home,Private room in kezhan,Room in boutique hotel 25 2.666859e+05  424.0040 *
+                   645) beds>=1.5 42 2.687037e+05  438.4721 *
+                 323) quote_checkin_month=2026-10,2026-12,2026-11,2027-06 61 1.741780e+06  499.9508  
+                   646) longitude< 114.1725 33 7.165079e+05  459.2933 *
+                   647) longitude>=114.1725 28 9.064304e+05  547.8686 *
+              81) number_of_reviews< 10.5 269 1.188777e+07  503.4618  
+               162) property_type=Private room in rental unit,Room in hotel,Private room in hostel,Private room in home,Private room in kezhan,Shared room in rental unit 223 8.730507e+06  485.5332  
+                 324) host_listing_count>=4.5 178 4.858804e+06  463.2623  
+                   648) host_listing_count< 37 146 3.294330e+06  441.2979  
+                    1296) latitude>=22.31061 45 9.521027e+05  382.3267 *
+                    1297) latitude< 22.31061 101 2.116010e+06  467.5723  
+                      2594) quote_checkin_month=2026-09,2026-12,2026-11,2027-04,2027-02,2027-05,2027-03 68 1.011572e+06  432.2663  
+                        5188) longitude< 114.1733 37 2.989340e+05  394.8762 *
+                        5189) longitude>=114.1733 31 5.991732e+05  476.8932 *
+                      2595) quote_checkin_month=2026-10,2027-01 33 8.450127e+05  540.3239 *
+                   649) host_listing_count>=37 32 1.172678e+06  563.4747 *
+                 325) host_listing_count< 4.5 45 3.434192e+06  573.6271 *
+               163) property_type=Private room in guesthouse,Private room in condo,Private room in serviced apartment,Room in boutique hotel 46 2.738098e+06  590.3763 *
+            41) accommodates>=3.5 54 3.931717e+06  643.2206  
+              82) number_of_reviews>=26 28 1.015420e+06  504.7593 *
+              83) number_of_reviews< 26 26 1.801399e+06  792.3327 *
+          21) quote_lead_days< 1.5 384 2.452708e+07  603.1786  
+            42) bathroom_type=shared 117 6.611310e+06  484.1931  
+              84) property_type=Private room in guesthouse,Private room in home,Shared room in rental unit 46 3.847577e+05  348.9854 *
+              85) property_type=Private room in rental unit,Room in hotel,Private room in hostel,Private room in condo,Private room in serviced apartment,Room in boutique hotel 71 4.840793e+06  571.7924  
+               170) longitude>=114.1837 25 1.393600e+06  444.6840 *
+               171) longitude< 114.1837 46 2.823761e+06  640.8730 *
+            43) bathroom_type=unspecified,private 267 1.553348e+07  655.3184  
+              86) accommodates< 3.5 232 1.258485e+07  629.4842  
+               172) latitude>=22.31781 33 1.247230e+06  474.3939 *
+               173) latitude< 22.31781 199 1.041225e+07  655.2027  
+                 346) quote_nights>=2.5 26 4.802829e+05  501.0073 *
+                 347) quote_nights< 2.5 173 9.220879e+06  678.3765  
+                   694) host_listing_count>=6.5 126 6.038865e+06  650.4294  
+                    1388) host_listing_count< 18.5 58 1.186689e+06  569.2845  
+                      2776) longitude< 114.1724 27 4.394665e+05  535.7667 *
+                      2777) longitude>=114.1724 31 6.904705e+05  598.4774 *
+                    1389) host_listing_count>=18.5 68 4.144537e+06  719.6412  
+                      2778) review_scores_rating>=4.52 34 9.392226e+05  652.8118 *
+                      2779) review_scores_rating< 4.52 34 2.901614e+06  786.4706 *
+                   695) host_listing_count< 6.5 47 2.819775e+06  753.2987 *
+              87) accommodates>=3.5 35 1.767431e+06  826.5623 *
+        11) longitude< 114.1698 351 2.876393e+07  674.5975  
+          22) quote_nights>=2.5 73 3.676136e+06  554.2118  
+            44) district=Yau Tsim Mong,Wan Chai,Sham Shui Po 30 8.631568e+05  447.2097 *
+            45) district=Central & Western,Islands 43 2.229856e+06  628.8644 *
+          23) quote_nights< 2.5 278 2.375201e+07  706.2096  
+            46) longitude>=114.1537 186 1.302918e+07  660.3172  
+              92) latitude>=22.31871 59 1.718484e+06  526.8034  
+               184) host_listing_count< 7.5 29 7.885267e+05  452.8069 *
+               185) host_listing_count>=7.5 30 6.176727e+05  598.3333 *
+              93) latitude< 22.31871 127 9.770365e+06  722.3433  
+               186) has_workspace< 0.5 93 4.908712e+06  647.5989  
+                 372) number_of_reviews>=10.5 45 2.116008e+06  547.4111 *
+                 373) number_of_reviews< 10.5 48 1.917551e+06  741.5250 *
+               187) has_workspace>=0.5 34 2.920924e+06  926.7912 *
+            47) longitude< 114.1537 92 9.539110e+06  798.9920  
+              94) has_kitchen>=0.5 65 4.997188e+06  716.4042  
+               188) latitude< 22.2839 28 1.021453e+06  606.4661 *
+               189) latitude>=22.2839 37 3.381216e+06  799.6005 *
+              95) has_kitchen< 0.5 27 3.031253e+06  997.8144 *
+     3) room_type=Entire home/apt 1475 5.141175e+08 1032.8520  
+       6) accommodates< 2.5 730 1.503890e+08  727.3691  
+        12) host_listing_count>=2.5 525 7.027020e+07  606.2782  
+          24) host_listing_count>=175.5 55 9.944015e+04  224.0978  
+            48) longitude< 114.1735 29 4.367815e+04  213.1793 *
+            49) longitude>=114.1735 26 4.844870e+04  236.2762 *
+          25) host_listing_count< 175.5 470 6.119728e+07  651.0015  
+            50) district=Yau Tsim Mong,Islands,Kowloon City,Sham Shui Po,Sai Kung,Sha Tin 232 1.263844e+07  511.6879  
+             100) quote_lead_days>=83.5 89 1.533694e+06  414.1675  
+               200) review_scores_rating_NA>=0.5 33 3.142058e+05  347.3636 *
+               201) review_scores_rating_NA< 0.5 56 9.854320e+05  453.5341  
+                 402) longitude< 114.1705 31 4.109921e+05  420.9406 *
+                 403) longitude>=114.1705 25 5.006714e+05  493.9500 *
+             101) quote_lead_days< 83.5 143 9.731553e+06  572.3824  
+               202) host_listing_count< 57.5 116 6.433391e+06  527.6346  
+                 404) longitude< 114.1721 87 2.856069e+06  492.5515  
+                   808) has_elevator< 0.5 47 6.876463e+05  426.1457 *
+                   809) has_elevator>=0.5 40 1.717639e+06  570.5782 *
+                 405) longitude>=114.1721 29 3.148996e+06  632.8838 *
+               203) host_listing_count>=57.5 27 2.067963e+06  764.6326 *
+            51) district=Wan Chai,Central & Western,Eastern 238 3.966691e+07  786.8029  
+             102) quote_nights>=8 182 2.076872e+07  713.4957  
+               204) host_listing_count< 130.5 107 4.277810e+06  617.1774  
+                 408) longitude>=114.183 31 1.754371e+06  504.9203 *
+                 409) longitude< 114.183 76 1.973443e+06  662.9664  
+                   818) quote_checkin_month=2026-09,2026-12,2027-01,2027-04,2027-03 47 1.059405e+06  613.4747 *
+                   819) quote_checkin_month=2026-10,2026-11,2027-02,2027-05,2027-06 29 6.123351e+05  743.1772 *
+               205) host_listing_count>=130.5 75 1.408205e+07  850.9099  
+                 410) has_elevator< 0.5 28 1.259394e+06  604.1504 *
+                 411) has_elevator>=0.5 47 1.010203e+07  997.9155 *
+             103) quote_nights< 8 56 1.474144e+07 1025.0510  
+               206) latitude< 22.28136 31 2.451477e+06  830.9732 *
+               207) latitude>=22.28136 25 9.674408e+06 1265.7080 *
+        13) host_listing_count< 2.5 205 5.270618e+07 1037.4800  
+          26) district=Yau Tsim Mong,Eastern,Islands,Kowloon City,Sham Shui Po,Southern 71 1.196959e+07  776.0982  
+            52) quote_nights>=4.5 28 3.557631e+06  603.4325 *
+            53) quote_nights< 4.5 43 7.033610e+06  888.5316 *
+          27) district=Wan Chai,Central & Western,Sai Kung,Sha Tin 134 3.331567e+07 1175.9730  
+            54) quote_nights>=9 27 3.282775e+06  888.3048 *
+            55) quote_nights< 9 107 2.723476e+07 1248.5620  
+             110) has_workspace< 0.5 42 6.780124e+06 1090.1760 *
+             111) has_workspace>=0.5 65 1.872023e+07 1350.9040  
+               222) quote_lead_days>=9.5 40 6.162967e+06 1195.7880 *
+               223) quote_lead_days< 9.5 25 1.005492e+07 1599.0900 *
+       7) accommodates>=2.5 745 2.288534e+08 1332.1840  
+        14) bathrooms< 1.25 604 1.522224e+08 1235.0350  
+          28) bedrooms< 1.5 208 4.946171e+07 1038.5380  
+            56) district=Yau Tsim Mong,Islands,Sham Shui Po,Sai Kung,Sha Tin 118 1.947977e+07  859.3119  
+             112) host_listing_count>=3.5 80 3.748217e+06  730.9803  
+               224) has_washer< 0.5 40 9.436158e+05  640.5112 *
+               225) has_washer>=0.5 40 2.149829e+06  821.4492 *
+             113) host_listing_count< 3.5 38 1.164030e+07 1129.4840 *
+            57) district=Wan Chai,Central & Western,Eastern,Kowloon City,Southern 90 2.122188e+07 1273.5240  
+             114) quote_nights>=19 26 2.338778e+06 1030.0200 *
+             115) quote_nights< 19 64 1.671514e+07 1372.4480  
+               230) quote_lead_days>=7.5 38 5.608264e+06 1231.9700 *
+               231) quote_lead_days< 7.5 26 9.260985e+06 1577.7620 *
+          29) bedrooms>=1.5 396 9.051129e+07 1338.2450  
+            58) quote_nights>=16.5 108 1.926007e+07 1126.5010  
+             116) host_listing_count< 22.5 69 9.661696e+06  934.4751  
+               232) district=Yau Tsim Mong,Islands,Kowloon City,Sai Kung,Sha Tin 41 3.132215e+06  838.3107 *
+               233) district=Wan Chai,Central & Western,Eastern,Sham Shui Po,Southern 28 5.595145e+06 1075.2870 *
+             117) host_listing_count>=22.5 39 2.552575e+06 1466.2410 *
+            59) quote_nights< 16.5 288 6.459317e+07 1417.6490  
+             118) district=Yau Tsim Mong,Wan Chai,Eastern,Islands,Sham Shui Po,Sha Tin 263 5.242184e+07 1384.5680  
+               236) host_listing_count< 3.5 112 1.679506e+07 1243.4600  
+                 472) has_elevator< 0.5 63 6.139127e+06 1133.6970  
+                   944) number_of_reviews_ltm< 4.5 31 2.349983e+06 1006.3630 *
+                   945) number_of_reviews_ltm>=4.5 32 2.799588e+06 1257.0520 *
+                 473) has_elevator>=0.5 49 8.921029e+06 1384.5840 *
+               237) host_listing_count>=3.5 151 3.174261e+07 1489.2300  
+                 474) host_listing_count>=5.5 121 2.006794e+07 1412.7960  
+                   948) accommodates< 6.5 70 6.851772e+06 1271.1650  
+                    1896) quote_checkin_month=2026-09,2027-04 33 1.729414e+06 1094.2230 *
+                    1897) quote_checkin_month=2026-10,2026-12,2026-11 37 3.167695e+06 1428.9780 *
+                   949) accommodates>=6.5 51 9.884738e+06 1607.1920  
+                    1898) number_of_reviews>=19 26 3.380770e+06 1503.1530 *
+                    1899) number_of_reviews< 19 25 5.929852e+06 1715.3930 *
+                 475) host_listing_count< 5.5 30 8.116631e+06 1797.5130 *
+             119) district=Central & Western,Kowloon City,Sai Kung 25 8.855642e+06 1765.6650 *
+        15) bathrooms>=1.25 141 4.651144e+07 1748.3390  
+          30) quote_nights>=23.5 27 5.186437e+06 1413.9590 *
+          31) quote_nights< 23.5 114 3.759114e+07 1827.5340  
+            62) number_of_reviews_ltm>=14 29 3.543747e+06 1577.0480 *
+            63) number_of_reviews_ltm< 14 85 3.160703e+07 1912.9940  
+             126) quote_lead_days>=27.5 30 1.211717e+07 1649.7500 *
+             127) quote_lead_days< 27.5 55 1.627698e+07 2056.5820  
+               254) bedrooms< 2.5 27 1.031632e+07 1901.8500 *
+               255) bedrooms>=2.5 28 4.690876e+06 2205.7880 *

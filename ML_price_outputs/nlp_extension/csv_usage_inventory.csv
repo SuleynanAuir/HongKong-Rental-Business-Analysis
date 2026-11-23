@@ -1,0 +1,5 @@
+"file","role"
+"data/source_project/Cleaned_data/clean_listings.csv","Supporting provenance"
+"outputs/LLM_listing_assignment.csv","Split audit only"
+"outputs/LLM_listing_features.csv","Feature or label source"
+"outputs/LLM_review_labels.csv","Feature or label source"

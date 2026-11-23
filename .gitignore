@@ -1,0 +1,18 @@
+# Local backups and temporary files
+archive/
+tmp/
+.DS_Store
+**/.DS_Store
+.Rhistory
+.RData
+.Ruserdata
+.Rproj.user/
+.env
+.env.*
+.Renviron
+*.log
+# Reproducible fitted models (keep the required NLP input RDS)
+ML_price_outputs/*.rds
+ML_price_outputs/**/*.rds
+
+/Cleaned_data/clean_calendar.csv

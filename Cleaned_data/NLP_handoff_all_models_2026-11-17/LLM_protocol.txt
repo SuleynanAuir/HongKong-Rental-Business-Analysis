@@ -1,0 +1,16 @@
+Protocol frozen before LLM model evaluation, 2026-11-17.
+R-only preparation, official DeepSeek API, aggregation and ranger models.
+At most five temporally spaced reviews per listing, including first/latest; text cap 1600 Unicode characters.
+Only comments at or before each listing scrape_date; no price, listing ID, host ID or reviewer metadata in prompts.
+Every sampled review receives overall sentiment and nine aspect sentiment labels. No target-driven prompt changes.
+States: -1 negative; 0 neutral; 1 positive; 2 mixed; 9 not mentioned (aspects) or non-evaluable (overall). Missing is not neutral.
+Fixed arms: Structured; Coverage; Overall; Aspects; Overall_Aspects. Coverage controls held equal in semantic arms.
+Fixed forest: 800 trees, mtry16, min.node.size2, sample.fraction1; seeds20261116:20261118.
+Evaluation: peer existing listing split and existing host-group split. Training-only imputation; identical records per arm.
+MAE primary, RMSE/R2 secondary; paired host-cluster bootstrap of seed-mean losses, matching the reported per-fit mean metrics.
+Both holdouts have been used in previous exploratory work; this is an internal incremental evaluation, not pristine confirmation.
+Max 900 batches, at most three attempts per batch per extraction version, eight concurrent workers. No web/tools enabled for the provider. Initial strict-schema and array-format failures were retained and repaired before model evaluation.
+Failed reviews must stay explicitly missing; no fabricated labels or conversion of missing into neutral.
+No further test-led hyperparameter optimization; improvements are not guaranteed.
+Pre-evaluation schema clarification: overall=9 means non-evaluable text (not neutral); preserve semantic missingness. Initial strict-schema failures will be repaired with the clarified rule. Successful existing labels keep identical sentiment meaning. No prices or test scores informed this clarification.
+Coverage controls include the fraction of sampled reviews with evaluable overall sentiment. Semantic missing values are imputed from development data only.

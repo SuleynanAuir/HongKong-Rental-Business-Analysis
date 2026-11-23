@@ -1,0 +1,4 @@
+"comparison","difference","lower","upper"
+"1 Linear regression minus 2 Regression tree",4.70657176956519,-12.0035794644498,22.5841380281909
+"1 Linear regression minus 3 Random forest",45.052319891604,28.1795071125214,61.1746062192524
+"2 Regression tree minus 3 Random forest",40.3457481220388,23.343815004126,57.4052681133113

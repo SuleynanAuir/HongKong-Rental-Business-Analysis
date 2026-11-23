@@ -1,0 +1,2 @@
+"arm","config","rounds","validation_RMSE","max_depth","eta","min_child_weight","lambda","alpha","subsample","colsample_bytree"
+"Structured",5,854,248.643829829696,7,0.03,5,5,0,0.85,0.85

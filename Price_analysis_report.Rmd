@@ -1,0 +1,1146 @@
+---
+title: "Hong Kong Short-Term Rentals: A Practical Pricing Report"
+output:
+  html_document:
+    toc: true
+    toc_depth: 2
+    number_sections: true
+    code_folding: hide
+    code_download: true
+    self_contained: true
+params:
+  data_dir: "Cleaned_data"
+  seed: 20261116
+---
+
+<style>
+.main-container {max-width: 1600px;}
+</style>
+
+# Purpose and data
+
+
+```{r base_setup, include=FALSE}
+if(!isTRUE(l10n_info()[["UTF-8"]])) {
+  for(candidate_locale in c("en_US.UTF-8","C.UTF-8","Chinese_China.utf8")) {
+    locale_result<-suppressWarnings(Sys.setlocale("LC_CTYPE",candidate_locale))
+    if(nzchar(locale_result)&&isTRUE(l10n_info()[["UTF-8"]]))break
+  }
+}
+knitr::opts_chunk$set(echo=TRUE, warning=FALSE, message=FALSE, fig.width=9, fig.height=6)
+stopifnot(requireNamespace("rpart", quietly=TRUE))
+set.seed(params$seed)
+out <- "ML_price_outputs"
+dir.create(out, showWarnings=FALSE)
+```
+
+This report helps a Hong Kong rental management team set asking prices and identify listings that need review. The company is an illustrative business case, not the owner of these records.
+
+We compare linear regression, a regression tree, random forest, XGBoost and a weighted blend. The aim is to provide a reliable market reference, not to claim an optimal selling price or guaranteed revenue growth. The report first examines the three basic models, then adds prepared review features and the final blend.
+
+All prices are in HKD. We use listing attributes and existing review features; no LLM calls are made. Calendar availability is not treated as occupancy or revenue.
+
+```{r base_read}
+read_clean <- function(name) {
+  input_path <- file.path(params$data_dir, name)
+  if (!file.exists(input_path) && file.exists(paste0(input_path, ".gz"))) input_path <- paste0(input_path, ".gz")
+  z <- read.csv(input_path, fileEncoding="UTF-8-BOM",
+                stringsAsFactors=FALSE, check.names=FALSE,
+                colClasses="character", na.strings=c("", "NA"))
+  names(z)[1] <- sub("^\ufeff", "", names(z)[1])
+  z
+}
+
+l <- read_clean("clean_listings.csv")
+c <- read_clean("clean_calendar.csv")
+n <- read_clean("clean_neighbourhoods.csv")
+r <- read_clean("clean_reviews.csv")
+audit <- data.frame(table=c("listings","calendar","neighbourhoods","reviews"),
+                    rows=c(nrow(l),nrow(c),nrow(n),nrow(r)),
+                    columns=c(ncol(l),ncol(c),ncol(n),ncol(r)))
+knitr::kable(audit)
+stopifnot(!anyDuplicated(l$listing_id))
+quality_checks<-data.frame(calendar_duplicate_keys=sum(duplicated(c[c("listing_id","date")])),
+           review_duplicate_ids=sum(duplicated(r$review_id)),
+           calendar_orphans=sum(!c$listing_id %in% l$listing_id),
+           review_orphans=sum(!r$listing_id %in% l$listing_id),
+           unknown_districts=sum(!l$district %in% n[[1]]))
+knitr::kable(quality_checks)
+calendar_range<-range(as.Date(c$date),na.rm=TRUE);review_range<-range(as.Date(r$date),na.rm=TRUE)
+summary(as.Date(c$date)); summary(as.Date(r$date))
+table(c$available, useNA="ifany")
+knitr::kable(head(sort(table(l$district), decreasing=TRUE),18))
+rm(c,r); gc()
+```
+
+The dataset is concentrated in Yau Tsim Mong, Wan Chai and Central & Western. These areas offer more comparable listings. A small number of records in another district means its pricing evidence is weaker, not that it has a small share of the real market.
+
+## A shared data split
+
+```{r base_sample}
+numeric_vars <- c("accommodates","bedrooms","beds","bathrooms","minimum_nights",
+ "number_of_reviews","review_scores_rating","is_superhost","has_wifi",
+ "has_air_conditioning","has_kitchen","has_washer","has_elevator",
+ "has_workspace","has_self_checkin","quote_nights","quote_lead_days",
+ "latitude","longitude","host_listing_count","number_of_reviews_ltm")
+factor_vars <- c("district","room_type","quote_checkin_month","property_type","bathroom_type")
+
+for(v in c("price_hkd",numeric_vars)) l[[v]] <- as.numeric(l[[v]])
+
+keep <- is.finite(l$price_hkd) & l$price_hkd>0 & l$currency=="HKD"
+keep[is.na(keep)] <- FALSE
+
+data.frame(original=nrow(l), retained=sum(keep), excluded=sum(!keep))
+d <- l[keep,]; rownames(d)<-NULL
+summary(d$price_hkd)
+
+quantile(d$price_hkd,c(0,.01,.25,.5,.75,.99,1))
+aggregate(price_hkd~room_type,d,function(x)c(n=length(x),median=median(x),mean=mean(x)))
+hist(d$price_hkd,breaks=50,main="Price distribution",xlab="HKD")
+boxplot(log(price_hkd)~room_type,d,ylab="log(price)",las=2)
+
+d$split <- "test"
+for(g in unique(d$room_type)) {
+  ix <- which(d$room_type==g); ix<-sample(ix,length(ix))
+  a<-floor(.6*length(ix)); b<-floor(.8*length(ix))
+  d$split[ix[seq_len(a)]]<-"train"
+  d$split[ix[seq.int(a+1,b)]]<-"validation"
+}
+
+table(d$room_type,d$split)
+
+write.csv(d[c("listing_id","host_id","split")],file.path(out,"split.csv"),row.names=FALSE)
+train<-d[d$split=="train",]; val<-d[d$split=="validation",]; test<-d[d$split=="test",]
+mean(test$host_id %in% train$host_id)
+```
+
+We retain **`r nrow(d)`** listings. The split is approximately **60% training, 20% validation and 20% testing**, balanced by room type. Training fits the models; validation selects settings; the **`r nrow(test)`** test listings provide a common comparison. Final models are refitted on training plus validation data.
+
+Missing values and category handling are learned from the fitting data. Listings from the same host can appear in different sets, so the results do not establish performance for entirely new hosts.
+
+```{r base_preprocess}
+prep_fit <- function(a) {
+  med<-sapply(a[numeric_vars],function(x) {z<-median(x[is.finite(x)],na.rm=TRUE);if(is.finite(z)) z else 0})
+  cats<-lapply(a[factor_vars],function(x) {
+    x[is.na(x)]<-"Unknown"; tb<-sort(table(x),decreasing=TRUE)
+    list(keep=names(tb)[tb>=20],ref=names(tb)[1])
+  })
+  list(med=med,cats=cats)
+}
+
+prep_apply <- function(a,p) {
+  z<-a
+  for(v in numeric_vars) {
+    missing<-!is.finite(z[[v]]); z[[paste0(v,"_NA")]]<-as.integer(missing)
+    z[[v]][missing]<-p$med[[v]]
+  }
+  for(v in factor_vars) {
+    rule<-p$cats[[v]]; x<-z[[v]]; x[is.na(x)]<-"Unknown"
+    x[!x %in% rule$keep]<-rule$ref
+    z[[v]]<-factor(x,levels=unique(c(rule$ref,rule$keep)))
+  }
+  z
+}
+
+fit_models <- function(a, cp=.01) {
+  p<-prep_fit(a); x<-prep_apply(a,p)
+  vars<-c(numeric_vars,factor_vars,paste0(numeric_vars,"_NA"))
+  vars<-vars[sapply(x[vars],function(v)length(unique(v))>1)]
+  f<-reformulate(vars,"price_hkd")
+  list(prep=p, train=a, lm=lm(f,x),
+       tree=rpart::rpart(f,x,method="anova",control=rpart::rpart.control(
+         cp=cp,minsplit=40,minbucket=15,maxdepth=8,xval=0)))
+}
+score <- function(y,p) {
+  stopifnot(length(y)==length(p),all(is.finite(p)))
+  c(n=length(y),MAE=mean(abs(y-p)),RMSE=sqrt(mean((y-p)^2)),
+    R2=if(sum((y-mean(y))^2)>0)1-sum((y-p)^2)/sum((y-mean(y))^2) else NA)
+}
+evaluate<-function(y,p) do.call(rbind,lapply(names(p),function(v)
+  data.frame(model=v,t(score(y,p[[v]])),row.names=NULL)))
+```
+
+# Three basic models
+
+Linear regression explains price differences across observed attributes. The regression tree turns those differences into rules. Random forest averages many trees to provide a more flexible price reference. We choose settings using training and validation data, not test scores.
+
+```{r base_machine-learning}
+stopifnot(requireNamespace("ranger",quietly=TRUE))
+pp<-prep_fit(train);tr<-prep_apply(train,pp);va<-prep_apply(val,pp)
+base_fit<-fit_models(train)
+f0<-formula(base_fit$lm)
+forms<-list(basic=f0,interaction=update(f0,.~.+room_type:accommodates+room_type:quote_nights),
+ quadratic=update(f0,.~.+I(accommodates^2)+I(quote_nights^2)+room_type:accommodates))
+forms$spline3<-update(f0,.~.+splines::ns(accommodates,df=3)+splines::ns(quote_nights,df=3)+
+ splines::ns(quote_lead_days,df=3)+room_type:accommodates)
+forms$spline4<-update(f0,.~.+splines::ns(accommodates,df=4)+splines::ns(quote_nights,df=4)+
+ splines::ns(quote_lead_days,df=4)+room_type:accommodates+room_type:quote_nights)
+tg<-expand.grid(cp=c(0,.0001,.0005,.001,.003,.01),depth=c(4,8,12,18),bucket=c(5,10,25))
+tree_fit<-function(x,i)rpart::rpart(f0,x,method="anova",control=rpart::rpart.control(
+ cp=tg$cp[i],maxdepth=tg$depth[i],minbucket=tg$bucket[i],minsplit=2*tg$bucket[i],xval=0))
+fg<-expand.grid(mtry=c(8,16,24,32),node=c(2,5,10),fraction=c(.8,1))
+forest_fit<-function(x,i)ranger::ranger(f0,data=x,num.trees=800,mtry=fg$mtry[i],
+ min.node.size=fg$node[i],sample.fraction=fg$fraction[i],respect.unordered.factors="order",seed=params$seed,num.threads=2)
+set.seed(params$seed+404)
+fold<-integer(nrow(train))
+for(g in unique(train$room_type)) {
+ ix<-which(train$room_type==g);fold[ix]<-sample(rep(1:3,length.out=length(ix)))
+}
+cv1<-matrix(NA_real_,3,length(forms));cv2<-matrix(NA_real_,3,nrow(tg));cv3<-matrix(NA_real_,3,nrow(fg))
+for(k in 1:3) {
+ pp_k<-prep_fit(train[fold!=k,]);aa<-prep_apply(train[fold!=k,],pp_k);bb<-prep_apply(train[fold==k,],pp_k)
+ cv1[k,]<-sapply(forms,function(f)mean((bb$price_hkd-predict(lm(f,aa),bb))^2))
+ cv2[k,]<-sapply(seq_len(nrow(tg)),function(i)mean((bb$price_hkd-predict(tree_fit(aa,i),bb))^2))
+ cv3[k,]<-sapply(seq_len(nrow(fg)),function(i)mean((bb$price_hkd-predict(forest_fit(aa,i),data=bb)$predictions)^2))
+}
+cv_rmse<-function(x)sqrt(colSums(x*as.numeric(table(fold)))/length(fold))
+c1<-cv_rmse(cv1);tg$CV_RMSE<-cv_rmse(cv2);fg$CV_RMSE<-cv_rmse(cv3)
+lscores<-rep(Inf,length(forms));names(lscores)<-names(forms)
+tg$RMSE<-Inf;fg$RMSE<-Inf
+for(i in head(order(c1),3))lscores[i]<-score(val$price_hkd,predict(lm(forms[[i]],tr),va))["RMSE"]
+for(i in head(order(tg$CV_RMSE),3))tg$RMSE[i]<-score(val$price_hkd,predict(tree_fit(tr,i),va))["RMSE"]
+for(i in head(order(fg$CV_RMSE),3))fg$RMSE[i]<-score(val$price_hkd,predict(forest_fit(tr,i),data=va)$predictions)["RMSE"]
+li<-which.min(lscores);ti<-which.min(tg$RMSE);fi<-which.min(fg$RMSE)
+write.csv(data.frame(candidate=names(forms),CV_RMSE=c1,validation_RMSE=lscores),file.path(out,"linear_search.csv"),row.names=FALSE)
+write.csv(tg,file.path(out,"tree_search.csv"),row.names=FALSE)
+write.csv(fg,file.path(out,"forest_search.csv"),row.names=FALSE)
+invisible(NULL)
+invisible(NULL)
+model_names<-c("1 Linear regression","2 Regression tree","3 Random forest")
+validation<-data.frame(model=model_names,RMSE=c(min(lscores),min(tg$RMSE),min(fg$RMSE)))
+winner<-which.min(validation$RMSE)
+invisible(validation)
+development<-rbind(train,val)
+pf<-prep_fit(development);devx<-prep_apply(development,pf);tex<-prep_apply(test,pf)
+opt_lm<-lm(forms[[li]],devx);opt_tree<-tree_fit(devx,ti);opt_forest<-forest_fit(devx,fi)
+opt_pred<-data.frame(as.numeric(predict(opt_lm,tex)),as.numeric(predict(opt_tree,tex)),
+ predict(opt_forest,data=tex)$predictions)
+names(opt_pred)<-model_names
+optimized<-evaluate(test$price_hkd,opt_pred)
+knitr::kable(optimized,digits=3)
+write.csv(optimized,file.path(out,"model_comparison.csv"),row.names=FALSE)
+write.csv(cbind(test[c("listing_id","price_hkd")],opt_pred),
+ file.path(out,"test_predictions.csv"),row.names=FALSE)
+saveRDS(list(preprocessing=pf,linear=opt_lm,tree=opt_tree,forest=opt_forest,
+ selected_model=winner),file.path(out,"models.rds"))
+```
+
+## What attributes tell us
+
+Regression coefficients describe associations after accounting for other included attributes. They are not guaranteed returns from renovation or extra facilities. We also check whether errors are larger at unusual prices.
+
+```{r base_coefficients}
+invisible(summary(opt_lm))
+invisible(lapply(pf$cats,function(x)x$ref))
+invisible(alias(opt_lm))
+write.csv(as.data.frame(summary(opt_lm)$coefficients),file.path(out,"linear_coefficients.csv"))
+limits<-quantile(development$price_hkd,c(.01,.99))
+central<-test$price_hkd>=limits[1]&test$price_hkd<=limits[2]
+tails<-do.call(rbind,lapply(c(TRUE,FALSE),function(flag){
+ ix<-central==flag
+ if(any(ix))cbind(segment=if(flag)"central" else "tails",evaluate(test$price_hkd[ix],opt_pred[ix,,drop=FALSE]))
+}))
+knitr::kable(tails,digits=3)
+write.csv(tails,file.path(out,"tail_evaluation.csv"),row.names=FALSE)
+```
+
+The test set contains **`r sum(central)`** central-price listings and **`r sum(!central)`** tail-price listings. Tail prices require closer review: unusual prices may reflect real quality differences or data problems.
+
+## Comparing predictions
+
+```{r base_professional-plots, fig.width=10, fig.height=6}
+library(ggplot2)
+panel_caption_theme <- function() theme(
+ panel.border=element_rect(color="black",fill=NA,linewidth=.7),
+ strip.background=element_blank(),
+ strip.placement="outside",
+ strip.text.x=element_text(color="black",face="plain",size=12,margin=margin(t=9,b=5)),
+ strip.text.y=element_text(color="black",face="plain",size=12),
+ panel.spacing=grid::unit(1.4,"lines"))
+theme_set(theme_minimal(base_size=12)+theme(panel.grid.minor=element_blank(),
+  plot.title=element_text(face="bold"),legend.position="bottom")+panel_caption_theme())
+palette<-setNames(c("#0072B2","#D55E00","#009E73"),model_names)
+display_sample<-function(data,group,x,y,cap=350) {
+ set.seed(params$seed+101)
+ do.call(rbind,lapply(split(data,data[[group]]),function(z) {
+  z<-z[is.finite(z[[x]])&is.finite(z[[y]]),,drop=FALSE]
+  if(nrow(z)<=cap)return(z)
+  extremes<-unique(c(head(order(z[[x]]),5),tail(order(z[[x]]),5),
+                     head(order(z[[y]]),5),tail(order(z[[y]]),5)))
+  rest<-setdiff(seq_len(nrow(z)),extremes)
+  strata<-pmin(10,ceiling(rank(z[[x]][rest],ties.method="first")/length(rest)*10))
+  budget<-cap-length(extremes)
+  picked<-unlist(lapply(split(rest,strata),function(ix)sample(ix,min(length(ix),floor(budget/10)))))
+  z[c(extremes,picked),,drop=FALSE]
+ }))
+}
+save_plot<-function(p,name) {
+  print(p);ggsave(file.path(out,paste0(name,".png")),p,width=10,height=6,dpi=300)
+}
+save_plot(ggplot(optimized,aes(model,R2,fill=model))+geom_col(width=.6)+
+ geom_text(aes(label=round(R2,3)),vjust=-.4)+scale_fill_manual(values=palette)+
+ labs(title="Three models: test R-squared",x=NULL,y="R-squared"),"model_comparison")
+stopifnot(!anyDuplicated(test$listing_id))
+set.seed(params$seed+202)
+cap<-min(350L,nrow(test))
+extreme<-unique(c(head(order(test$price_hkd),5),tail(order(test$price_hkd),5)))
+remaining<-setdiff(seq_len(nrow(test)),extreme)
+budget<-cap-length(extreme)
+selected<-extreme
+if(budget>0 && length(remaining)>0) {
+  strata<-pmin(10L,ceiling(rank(test$price_hkd[remaining],ties.method="first")/length(remaining)*10))
+  for(ix in split(remaining,strata)) {
+    take<-min(length(ix),floor(budget/10))
+    if(take>0)selected<-c(selected,ix[sample.int(length(ix),take)])
+  }
+  left<-setdiff(remaining,selected)
+  needed<-cap-length(selected)
+  if(needed>0)selected<-c(selected,left[sample.int(length(left),needed)])
+}
+display_ids<-test$listing_id[sort(selected)]
+write.csv(data.frame(listing_id=display_ids),file.path(out,"shared_plot_listing_ids.csv"),row.names=FALSE)
+long<-do.call(rbind,lapply(names(opt_pred),function(m)data.frame(model=m,listing_id=test$listing_id,
+  actual=test$price_hkd,predicted=opt_pred[[m]],residual=test$price_hkd-opt_pred[[m]],room_type=test$room_type)))
+shared_points<-long[long$listing_id %in% display_ids,]
+panels_check<-split(shared_points,shared_points$model)
+reference<-panels_check[[1]][c("listing_id","actual")]
+stopifnot(all(vapply(panels_check,function(z)
+  identical(z$listing_id,reference$listing_id)&&identical(z$actual,reference$actual),logical(1))))
+plot_note<-sprintf("Same %s test listings in every panel; sampled once by observed price",length(display_ids))
+save_plot(ggplot(long,aes(actual,predicted))+geom_point(data=shared_points,aes(color=model),size=1.2,alpha=.35)+
+  geom_abline(slope=1,intercept=0,linetype=2,color="grey30")+
+  facet_wrap(~model,strip.position="bottom")+scale_color_manual(values=palette)+coord_equal()+
+  labs(title="Observed versus predicted price",subtitle=plot_note,x="Observed HKD",y="Predicted HKD"),"prediction_scatter")
+```
+
+Each panel shows the same **`r length(display_ids)`** test listings. The dashed line marks a perfect prediction; points above it are overestimates. Metrics use all **`r nrow(test)`** test listings. MAE measures average error in HKD, RMSE gives more weight to large errors, and R² measures improvement over predicting the test-set mean. R² is not a percentage of correct predictions.
+
+```{r base_residual-plot, fig.width=10, fig.height=6}
+
+save_plot(ggplot(long,aes(predicted,residual))+geom_point(data=shared_points,aes(color=model),size=1.2,alpha=.35)+
+  geom_hline(yintercept=0,linetype=2,linewidth=.8)+geom_smooth(method="loess",se=FALSE,color="#E64B35",linewidth=1.5)+
+  facet_wrap(~model,strip.position="bottom")+scale_color_manual(values=palette)+
+  labs(title="Residual structure",subtitle=plot_note,caption="Trend lines use the complete test set.",x="Predicted HKD",y="Actual minus predicted (HKD)"),"residual_structure")
+```
+
+Residuals are actual prices minus predictions. Positive values indicate underpricing by the model. Large errors remain even when the average residual is near zero, so a good overall score does not justify automatic pricing for every listing.
+
+```{r base_room-error-plot, fig.width=10, fig.height=6}
+
+room_opt<-do.call(rbind,lapply(unique(test$room_type),function(g) {
+  ix<-test$room_type==g;cbind(room_type=g,evaluate(test$price_hkd[ix],opt_pred[ix,,drop=FALSE]))
+}))
+save_plot(ggplot(room_opt,aes(RMSE,model,color=model))+geom_point(size=3)+
+  geom_text(aes(label=paste0(round(RMSE)," (n=",n,")")),vjust=-1,size=3)+
+  facet_wrap(~room_type,ncol=2,strip.position="bottom")+scale_color_manual(values=palette)+
+  panel_caption_theme()+
+  scale_x_continuous(expand=expansion(mult=c(.15,.2)))+
+  labs(title="Room-type error audit",x="RMSE (HKD)",y=NULL),"room_error_dotplot")
+```
+
+Room type changes the risk. There are **636 private rooms**, but only **3 hotel rooms** and **18 shared rooms** in the test set. Random forest performs better on private rooms than on entire homes in absolute HKD error. Small groups need more evidence before any automatic pricing decision.
+
+```{r base_importance-plot, fig.width=10, fig.height=6}
+
+vi<-opt_tree$variable.importance
+if(length(vi)>0) {
+  importance<-data.frame(variable=names(vi),importance=100*vi/sum(vi))
+  importance<-head(importance[order(-importance$importance),],12)
+  save_plot(ggplot(importance,aes(reorder(variable,importance),importance))+
+    geom_col(fill="#0072B2",width=.65)+coord_flip()+
+    labs(title="Regression tree: relative variable importance",x=NULL,y="Importance (%)"),"tree_importance")
+}
+write.csv(room_opt,file.path(out,"optimized_room_evaluation.csv"),row.names=FALSE)
+```
+
+The tree ranks **`r importance$variable[1]`** highest in this fit. Importance shows which attributes help its predictions; it does not measure how much money a host would earn by changing an attribute.
+
+```{r base_clear-diagnostics, fig.width=12, fig.height=8, include=FALSE}
+diag_data<-data.frame(fitted=fitted(opt_lm),residual=residuals(opt_lm),
+                     standardized=rstandard(opt_lm),leverage=hatvalues(opt_lm))
+qq<-qqnorm(diag_data$standardized,plot.it=FALSE)
+panels<-rbind(
+ data.frame(panel="Residual vs fitted",x=diag_data$fitted,y=diag_data$residual),
+ data.frame(panel="Normal Q-Q",x=qq$x,y=qq$y),
+ data.frame(panel="Scale-location",x=diag_data$fitted,y=sqrt(abs(diag_data$standardized))),
+ data.frame(panel="Standardized residual vs leverage",x=diag_data$leverage,y=diag_data$standardized))
+p_diag<-ggplot(panels,aes(x,y))+
+ geom_point(data=display_sample(panels,"panel","x","y"),color="#0072B2",size=1.1,alpha=.35)+
+ geom_smooth(data=subset(panels,panel!="Normal Q-Q"),method="loess",se=FALSE,
+             color="#E64B35",linewidth=1.5)+
+ geom_abline(data=data.frame(panel="Normal Q-Q"),slope=1,intercept=0,
+             color="#E64B35",linewidth=1.2,linetype=2)+
+ facet_wrap(~panel,scales="free",ncol=2,strip.position="bottom")+
+ labs(title="Optimized linear model diagnostics",x="Fitted / theoretical quantile / leverage",
+      y="Residual / standardized residual / square-root absolute residual")
+print(p_diag)
+ggsave(file.path(out,"diagnostics_grid.png"),p_diag,width=12,height=8,dpi=300)
+```
+
+## Reading the tree
+
+This diagram shows only the upper part of the fitted tree. The full tree makes the predictions; the shorter diagram makes the rules easier to explain.
+
+```{r base_readable-tree, fig.width=16, fig.height=8, out.width="100%"}
+fr<-opt_tree$frame; ids<-as.integer(rownames(fr))
+depth<-floor(log2(ids)); shown<-depth<=2
+nodes<-data.frame(id=ids[shown],depth=depth[shown],n=fr$n[shown],price=fr$yval[shown])
+nodes$x<-(nodes$id-2^nodes$depth+.5)/2^nodes$depth
+nodes$y<- -nodes$depth
+edges<-nodes[nodes$id!=1,]
+parents<-match(floor(edges$id/2),nodes$id)
+edges$px<-nodes$x[parents];edges$py<-nodes$y[parents]
+p_tree<-ggplot()+geom_segment(data=edges,aes(x=px,y=py,xend=x,yend=y),color="#64748B",linewidth=.8)+
+ geom_label(data=nodes,aes(x,y,label=sprintf("Node %s\nHKD %.0f | n=%s",id,price,n)),
+            size=3.8,fill="#EFF6FF",label.padding=grid::unit(.35,"lines"))+
+ scale_x_continuous(limits=c(-.05,1.05))+scale_y_continuous(limits=c(-2.5,.4))+
+ theme_void()+labs(title="Regression tree: top-level summary",
+ subtitle="Left branch: condition satisfied; right branch: otherwise. See rules below.")
+print(p_tree);ggsave(file.path(out,"tree_summary.png"),p_tree,width=16,height=8,dpi=300)
+paths<-rpart::path.rpart(opt_tree,nodes=nodes$id,print.it=FALSE)
+rules<-data.frame(node=nodes$id,rule=vapply(paths,function(z)paste(z,collapse=" AND "),character(1)))
+knitr::kable(rules)
+write.csv(rules,file.path(out,"tree_top_rules.csv"),row.names=FALSE)
+capture.output(print(opt_tree),file=file.path(out,"full_tree_rules.txt"))
+```
+
+The root contains **`r opt_tree$frame$n[1]`** development listings. Each branch narrows the comparison group. Node prices are group averages, not universal price recommendations. The rule table gives the conditions behind each group.
+
+```{r base_tree-panels, fig.width=18, fig.height=12, out.width="100%", include=FALSE}
+all_ids<-as.integer(rownames(opt_tree$frame));all_depth<-floor(log2(all_ids))
+roots<-all_ids[all_depth%%2==0 & opt_tree$frame$var!="<leaf>"]
+roots<-sort(roots)
+pages<-split(roots,ceiling(seq_along(roots)/4))
+covered<-integer()
+for(page in seq_along(pages)) {
+ node_panels<-list();edge_panels<-list()
+ for(root in pages[[page]]) {
+  rd<-floor(log2(root));delta<-all_depth-rd
+  use<-delta>=0 & delta<=2 & floor(all_ids/2^pmax(delta,0))==root
+  z<-data.frame(id=all_ids[use],depth=delta[use],n=opt_tree$frame$n[use],
+    price=opt_tree$frame$yval[use],variable=opt_tree$frame$var[use])
+  covered<-union(covered,z$id)
+  z$x<-(z$id-root*2^z$depth+.5)/2^z$depth;z$y<- -z$depth
+  z$panel<-paste("Subtree rooted at node",root)
+  z$status<-ifelse(z$variable=="<leaf>","LEAF",ifelse(z$depth==2,"CONTINUE","SPLIT"))
+  z$label<-sprintf("Node %s | %s\nHKD %.0f | n=%s",z$id,z$status,z$price,z$n)
+  e<-z[z$depth>0,];pa<-match(floor(e$id/2),z$id)
+  e$px<-z$x[pa];e$py<-z$y[pa]
+  node_panels[[length(node_panels)+1]]<-z;edge_panels[[length(edge_panels)+1]]<-e
+ }
+ zz<-do.call(rbind,node_panels);ee<-do.call(rbind,edge_panels)
+ zz$panel<-factor(zz$panel,levels=paste("Subtree rooted at node",pages[[page]]))
+ ee$panel<-factor(ee$panel,levels=levels(zz$panel))
+ p_sub<-ggplot()+geom_segment(data=ee,aes(x=px,y=py,xend=x,yend=y),linewidth=.7,color="#64748B")+
+  geom_label(data=zz,aes(x,y,label=label,fill=status),size=3.3,label.padding=grid::unit(.3,"lines"))+
+  scale_fill_manual(values=c(LEAF="#E0F2E9",CONTINUE="#FFF0D6",SPLIT="#EFF6FF"))+
+  facet_wrap(~panel,ncol=2,strip.position="bottom")+coord_cartesian(xlim=c(-.08,1.08),ylim=c(-2.5,.5),clip="off")+
+  theme_void(base_size=14)+panel_caption_theme()+theme(
+    panel.spacing=grid::unit(2,"lines"),legend.position="bottom",
+    plot.background=element_rect(fill="white",color=NA))+
+  labs(title=paste("Model 2: subtree atlas — page",page))
+ print(p_sub)
+ ggsave(file.path(out,sprintf("tree_substructures_%02d.png",page)),p_sub,width=18,height=12,dpi=300)
+ ggsave(file.path(out,sprintf("tree_substructures_%02d.pdf",page)),p_sub,width=18,height=12)
+}
+if(length(roots)>0)stopifnot(all(all_ids %in% covered))
+full_paths<-rpart::path.rpart(opt_tree,nodes=all_ids,print.it=FALSE)
+write.csv(data.frame(node=all_ids,rule=vapply(full_paths,paste,collapse=" AND ",FUN.VALUE=character(1))),
+ file.path(out,"all_tree_node_rules.csv"),row.names=FALSE)
+```
+
+
+
+```{r base_extended-metrics, include=FALSE}
+extended_score<-function(y,p) {
+ e<-p-y;ae<-abs(e)
+ c(MAE=mean(ae),RMSE=sqrt(mean(e^2)),R2=if(sum((y-mean(y))^2)>0)1-sum(e^2)/sum((y-mean(y))^2) else NA,
+  Bias=mean(e),MedAE=median(ae),P90AE=unname(quantile(ae,.9)),
+  WAPE_pct=100*sum(ae)/sum(y),sMAPE_pct=mean(200*ae/(abs(y)+abs(p))),
+  Hit20_pct=100*mean(ae/y<=.2),Hit100_pct=100*mean(ae<=100),Negative_pct=100*mean(p<0))
+}
+extended<-do.call(rbind,lapply(names(opt_pred),function(m)data.frame(model=m,
+ t(extended_score(test$price_hkd,opt_pred[[m]])),row.names=NULL)))
+knitr::kable(extended,digits=3)
+write.csv(extended,file.path(out,"extended_metrics.csv"),row.names=FALSE)
+host_group<-ifelse(is.na(test$host_id),paste0("listing_",test$listing_id),paste0("host_",test$host_id))
+clusters<-split(seq_len(nrow(test)),host_group)
+set.seed(params$seed+303);B<-500
+boot<-array(NA_real_,c(B,3,3),dimnames=list(NULL,names(opt_pred),c("MAE","RMSE","R2")))
+for(b in seq_len(B)) {
+ ix<-unlist(clusters[sample.int(length(clusters),length(clusters),replace=TRUE)],use.names=FALSE)
+ for(m in seq_len(3))boot[b,m,]<-extended_score(test$price_hkd[ix],opt_pred[[m]][ix])[c("MAE","RMSE","R2")]
+}
+ci<-do.call(rbind,lapply(1:3,function(m)do.call(rbind,lapply(1:3,function(k)
+ data.frame(model=names(opt_pred)[m],metric=dimnames(boot)[[3]][k],
+ estimate=extended[m,dimnames(boot)[[3]][k]],
+ lower=quantile(boot[,m,k],.025,na.rm=TRUE),upper=quantile(boot[,m,k],.975,na.rm=TRUE))))))
+knitr::kable(ci,digits=3)
+write.csv(ci,file.path(out,"cluster_bootstrap_intervals.csv"),row.names=FALSE)
+pairs<-combn(1:3,2)
+paired<-do.call(rbind,lapply(seq_len(ncol(pairs)),function(j){a<-pairs[1,j];b<-pairs[2,j]
+ delta<-boot[,a,"RMSE"]-boot[,b,"RMSE"]
+ data.frame(comparison=paste(names(opt_pred)[a],"minus",names(opt_pred)[b]),
+ difference=extended$RMSE[a]-extended$RMSE[b],lower=quantile(delta,.025),upper=quantile(delta,.975))}))
+knitr::kable(paired,digits=3)
+write.csv(paired,file.path(out,"paired_rmse_differences.csv"),row.names=FALSE)
+```
+
+Detailed error measures and uncertainty estimates are saved for review. The main business discussion focuses on MAE, RMSE and R².
+
+```{r base_academic-figures, fig.width=12, fig.height=8, include=FALSE}
+p_ci<-ggplot(ci,aes(estimate,model,color=model))+
+ geom_segment(aes(x=lower,xend=upper,yend=model),linewidth=.9)+geom_point(size=2.8)+
+ facet_wrap(~metric,scales="free_x",ncol=1,strip.position="bottom")+scale_color_manual(values=palette)+
+ labs(title="Predictive performance with 95% cluster-bootstrap intervals",x="Metric value",y=NULL)
+print(p_ci);ggsave(file.path(out,"metric_intervals.png"),p_ci,width=12,height=8,dpi=300)
+long$absolute_error<-abs(long$residual)
+save_plot(ggplot(long,aes(absolute_error,color=model))+stat_ecdf(linewidth=1.2)+
+ scale_color_manual(values=palette)+labs(title="Cumulative absolute-error distribution",
+ subtitle="Higher curve at a given threshold means more predictions within tolerance",
+ x="Absolute error threshold (HKD)",y="Fraction of test listings"),"absolute_error_ecdf")
+calibration<-do.call(rbind,lapply(split(long,long$model),function(z){
+ z$bin<-pmin(10,ceiling(rank(z$predicted,ties.method="first")/nrow(z)*10))
+ do.call(rbind,lapply(split(z,z$bin),function(a)data.frame(model=a$model[1],
+ predicted=mean(a$predicted),observed=mean(a$actual),n=nrow(a))))}))
+save_plot(ggplot(calibration,aes(predicted,observed,color=model))+
+ geom_abline(slope=1,intercept=0,linetype=2,linewidth=.8,color="grey40")+
+ geom_line(linewidth=1.1)+geom_point(aes(size=n))+facet_wrap(~model,strip.position="bottom")+
+ scale_color_manual(values=palette)+coord_equal()+labs(title="Binned prediction calibration",
+ subtitle="Descriptive bin means; not an individual prediction interval",
+ x="Mean predicted price (HKD)",y="Mean observed price (HKD)"),"calibration_grid")
+save_plot(ggplot(long,aes(sample=residual,color=model))+stat_qq(alpha=.25,size=.7)+
+ stat_qq_line(linewidth=1.2,color="#D55E00")+facet_wrap(~model,strip.position="bottom")+scale_color_manual(values=palette)+
+ labs(title="Test residual Q-Q diagnostics",subtitle="All observations; departures show non-normal error tails",
+ x="Theoretical normal quantile",y="Residual (HKD)"),"residual_qq_grid")
+```
+
+## Comparing similar listings
+
+Capacity and room type help define a fair comparison. The next chart shows median asking prices by capacity; it does not show the causal effect of adding beds.
+
+```{r base_room-relationships, fig.width=12, fig.height=8}
+p_room<-ggplot(development,aes(accommodates,price_hkd))+
+ geom_point(data=display_sample(development,"room_type","accommodates","price_hkd"),
+   position=position_jitter(width=.12,height=0,seed=params$seed),color="#0072B2",size=1.2,alpha=.35)+
+ stat_summary(aes(group=1),fun=median,geom="line",color="#E64B35",linewidth=1.3)+
+ facet_wrap(~room_type,ncol=2,strip.position="bottom")+labs(title="Capacity and asking price by room type",
+ x="Guest capacity",y="Asking price (HKD)",subtitle="Red line: median at each capacity")
+print(p_room);ggsave(file.path(out,"room_attribute_grid.png"),p_room,width=12,height=8,dpi=300)
+```
+
+We find peers with the same room type, district, stay category and check-in month, with capacity within one guest. If fewer than **10** peers are found, we relax month and capacity restrictions. We keep district, room type and stay category fixed. If the group is still too small, we flag it for review instead of presenting a reliable range.
+
+```{r base_comparable-listings}
+comparable_price<-function(target,pool,min_peers=10) {
+ stopifnot(nrow(target)==1)
+ pool<-pool[pool$listing_id!=target$listing_id,]
+ same<-function(v) !is.na(pool[[v]]) & !is.na(target[[v]]) & pool[[v]]==target[[v]]
+ core<-same("room_type") & same("district") & same("quote_stay_group")
+ capacity<-is.finite(pool$accommodates)&is.finite(target$accommodates)&abs(pool$accommodates-target$accommodates)<=1
+ masks<-list(core&same("quote_checkin_month")&capacity,core&capacity,core)
+ chosen<-length(masks)
+ for(i in seq_along(masks)) if(sum(masks[[i]])>=min_peers) {chosen<-i;break}
+ peers<-pool[masks[[chosen]],]
+ enough<-nrow(peers)>=min_peers
+ q<-if(enough) quantile(peers$price_hkd,c(.25,.5,.75)) else rep(NA_real_,3)
+ data.frame(listing_id=target$listing_id,room_type=target$room_type,district=target$district,
+   asking_price=target$price_hkd,peers=nrow(peers),match_level=chosen,
+   status=if(enough)"adequate" else "insufficient",peer_q25=q[1],peer_median=q[2],peer_q75=q[3],
+   premium_pct=100*(target$price_hkd/q[2]-1),row.names=NULL)
+}
+pricing_cards<-do.call(rbind,lapply(seq_len(nrow(test)),function(i)comparable_price(test[i,],development)))
+pricing_cards$model_reference<-opt_pred[[winner]]
+pricing_cards$model_number<-winner
+knitr::kable(head(pricing_cards[c("listing_id","asking_price","peers","peer_median","model_reference")],3),digits=1)
+write.csv(pricing_cards,file.path(out,"listing_pricing_reference.csv"),row.names=FALSE)
+```
+
+For each listing, show the peer count, median, middle 50% of peer prices and model reference. A large difference should trigger a check of quality, location and booking conditions. The peer range is not a prediction interval or an optimal transaction price.
+
+```{r base_business-summary, echo=FALSE}
+rf_row<-optimized[optimized$model==model_names[3],]
+lm_row<-optimized[optimized$model==model_names[1],]
+rf_room<-room_opt[room_opt$model==model_names[3],]
+knitr::kable(rf_room[c("room_type","n","MAE","RMSE","R2")],digits=2,
+ caption="Random forest by room type: where the model is useful")
+```
+
+Among the first three models, random forest achieves **R² `r round(rf_row$R2,3)`** and **MAE HKD `r round(rf_row$MAE,2)`**. It is a useful reference engine, while regression and tree rules help explain decisions.
+
+# Do prepared review features help?
+
+We test existing features describing review coverage, recent feedback and guest experiences. They may capture missing information about cleanliness, noise or comfort. A review mentioning space or a view is not a verified measurement of floor area or scenery. Features and settings are selected on validation data.
+
+```{r base_nlp-extension, warning=FALSE, message=FALSE}
+handoff<-file.path(params$data_dir,"NLP_handoff_all_models_2026-11-17")
+nf<-read.csv(file.path(handoff,"outputs/LLM_listing_features.csv"),colClasses="character",na.strings=c("","NA"))
+stopifnot(!anyDuplicated(nf$listing_id),setequal(nf$listing_id,d$listing_id))
+source_d<-read.csv(file.path(handoff,"data/source_project/Cleaned_data/clean_listings.csv"),fileEncoding="UTF-8-BOM",colClasses="character")
+ix_source<-match(d$listing_id,source_d$listing_id)
+stopifnot(!anyNA(ix_source),all(abs(d$price_hkd-as.numeric(source_d$price_hkd[ix_source]))<1e-7))
+review_input<-readRDS(file.path(handoff,"outputs/LLM_input.rds"))
+review_dates<-as.Date(review_input$reviews$date)
+scrapes<-as.Date(d$scrape_date[match(review_input$reviews$listing_id,d$listing_id)])
+stopifnot(!anyNA(scrapes),!anyNA(review_dates),all(review_dates<=scrapes))
+labels_nlp<-read.csv(file.path(handoff,"outputs/LLM_review_labels.csv"))
+stopifnot(!anyDuplicated(labels_nlp$opaque_id),setequal(labels_nlp$opaque_id,review_input$reviews$opaque_id))
+csv_files<-list.files(handoff,pattern="\\.csv$",recursive=TRUE,full.names=TRUE)
+csv_inventory<-data.frame(file=substring(csv_files,nchar(handoff)+2),
+ role=ifelse(grepl("LLM_listing_features.csv$|LLM_review_labels.csv$",csv_files),"Feature or label source",
+ ifelse(grepl("split|assignment",csv_files),"Split audit only",
+ ifelse(grepl("prediction|metrics|summary|bootstrap|verification|wide",csv_files),"Evaluation or quality audit; never predictors","Supporting provenance"))))
+assignment<-read.csv(file.path(handoff,"outputs/LLM_listing_assignment.csv"),colClasses="character")
+ai<-match(d$listing_id,assignment$listing_id)
+stopifnot(!anyNA(ai),!anyDuplicated(assignment$listing_id),
+ all(assignment$peer_split[ai]==d$split),all(assignment$host_id[ai]==d$host_id))
+label_rows<-labels_nlp[match(review_input$reviews$opaque_id,labels_nlp$opaque_id),]
+aspect_names<-setdiff(names(labels_nlp),"opaque_id")
+stopifnot(all(vapply(label_rows[aspect_names],function(x)all(x %in% c(-1,0,1,2,9)),logical(1))))
+review_map<-review_input$reviews[c("listing_id","date")]
+review_map$age<-as.numeric(scrapes-review_dates)
+groups_nlp<-split(seq_len(nrow(review_map)),review_map$listing_id)
+derived<-lapply(groups_nlp,function(ix){
+ age<-review_map$age[ix];w<-exp(-log(2)*age/180)
+ out_features<-c(llm_last_review_log_age=log1p(min(age)),llm_recent_180_share=mean(age<=180))
+ for(v in aspect_names){
+  lab<-label_rows[[v]][ix];mentioned<-lab!=9
+  prefix<-if(v=="overall")"overall" else paste0("aspect_",v)
+  out_features[paste0(prefix,"_conditional_concern")]<-if(any(mentioned))mean(lab[mentioned]%in%c(-1,2)) else NA_real_
+  weight_sum<-sum(w[mentioned])
+  out_features[paste0(prefix,"_recent_concern")]<-if(weight_sum>0)sum(w[mentioned]*(lab[mentioned]%in%c(-1,2)))/weight_sum else NA_real_
+  out_features[paste0(prefix,"_recent_positive")]<-if(weight_sum>0)sum(w[mentioned]*(lab[mentioned]==1))/weight_sum else NA_real_
+ }
+ data.frame(listing_id=review_map$listing_id[ix[1]],as.list(out_features),check.names=FALSE)
+})
+derived<-do.call(rbind,derived)
+original_feature_names<-setdiff(names(nf),"listing_id")
+engineered_names<-setdiff(names(derived),"listing_id")
+nf<-cbind(nf,derived[match(nf$listing_id,derived$listing_id),engineered_names,drop=FALSE])
+newvars<-setdiff(names(nf),"listing_id")
+stopifnot(all(grepl("^(llm_|overall_|aspect_)",newvars)))
+for(v in newvars)nf[[v]]<-as.numeric(nf[[v]])
+stopifnot(all(nf$llm_has_text %in% c(0,1)))
+coverage<-grep("^llm_",original_feature_names,value=TRUE)
+overall<-grep("^overall_",original_feature_names,value=TRUE)
+aspects<-grep("^aspect_",original_feature_names,value=TRUE)
+arms<-list(Structured=character(),Coverage=coverage,Overall=c(coverage,overall),
+ Aspects=c(coverage,aspects),Overall_Aspects=c(coverage,overall,aspects))
+arms$Coverage_Recency<-c(coverage,grep("^llm_",engineered_names,value=TRUE))
+arms$Experience_Focused<-c(arms$Coverage_Recency,
+ grep("^aspect_(cleanliness|noise|space|view|comfort)_",c(aspects,engineered_names),value=TRUE))
+arms$Full_Engineered<-c(coverage,overall,aspects,engineered_names)
+attach_nlp<-function(a){k<-match(a$listing_id,nf$listing_id);cbind(a,nf[k,newvars,drop=FALSE])}
+nlp_prepare<-function(a,b,vars) {
+ p<-prep_fit(a);aa<-prep_apply(a,p);bb<-prep_apply(b,p)
+ aa<-attach_nlp(aa);bb<-attach_nlp(bb)
+ meds<-numeric()
+ for(v in vars){med<-median(aa[[v]][is.finite(aa[[v]])],na.rm=TRUE);if(!is.finite(med))med<-0
+  meds[v]<-med;aa[[v]][!is.finite(aa[[v]])]<-med;bb[[v]][!is.finite(bb[[v]])]<-med}
+ use<-vars[vapply(aa[vars],function(x)length(unique(x))>1,logical(1))]
+ list(a=aa,b=bb,use=use,prep=p,medians=meds)
+}
+nlp_fit<-function(a,m,vars) {
+ base<-if(m==1)forms[[li]] else f0
+ form<-if(length(vars))update(base,paste(". ~ . +",paste(vars,collapse=" + "))) else base
+ if(m==1)return(lm(form,a))
+ if(m==2)return(rpart::rpart(form,a,method="anova",control=rpart::rpart.control(
+  cp=tg$cp[ti],maxdepth=tg$depth[ti],minbucket=tg$bucket[ti],minsplit=2*tg$bucket[ti],xval=0)))
+ ranger::ranger(form,data=a,num.trees=800,mtry=fg$mtry[fi],min.node.size=fg$node[fi],
+  sample.fraction=fg$fraction[fi],respect.unordered.factors="order",seed=params$seed,num.threads=2)
+}
+nlp_predict<-function(f,x,m)if(m==3)as.numeric(predict(f,data=x)$predictions) else as.numeric(predict(f,x))
+validation_nlp<-list()
+for(arm in names(arms)) {
+ z<-nlp_prepare(train,val,arms[[arm]])
+ for(m in 1:3){f<-nlp_fit(z$a,m,z$use);pr<-nlp_predict(f,z$b,m)
+ validation_nlp[[length(validation_nlp)+1]]<-data.frame(model=model_names[m],arm=arm,t(score(val$price_hkd,pr)))}
+}
+validation_nlp<-do.call(rbind,validation_nlp)
+chosen<-vapply(model_names,function(m){z<-validation_nlp[validation_nlp$model==m,];z$arm[which.min(z$RMSE)]},character(1))
+knitr::kable(validation_nlp,digits=3)
+nlp_results<-list();nlp_predictions<-list();nlp_models<-list()
+for(m in 1:3){z<-nlp_prepare(development,test,arms[[chosen[m]]]);f<-nlp_fit(z$a,m,z$use)
+ pr<-nlp_predict(f,z$b,m);nlp_predictions[[m]]<-pr
+ nlp_models[[m]]<-list(model=f,arm=chosen[m],prep=z$prep,medians=z$medians,features=z$use)
+ nlp_results[[m]]<-data.frame(model=model_names[m],selected_arm=chosen[m],t(score(test$price_hkd,pr)))}
+nlp_results<-do.call(rbind,nlp_results)
+nlp_results$baseline_R2<-optimized$R2
+nlp_results$delta_R2<-nlp_results$R2-optimized$R2
+nlp_results$baseline_MAE<-optimized$MAE
+knitr::kable(nlp_results,digits=3)
+nlp_out<-file.path(out,"nlp_extension");dir.create(nlp_out,showWarnings=FALSE)
+write.csv(csv_inventory,file.path(nlp_out,"csv_usage_inventory.csv"),row.names=FALSE)
+write.csv(nf,file.path(nlp_out,"enriched_listing_features.csv"),row.names=FALSE,na="")
+write.csv(data.frame(arm=names(arms),features=vapply(arms,paste,collapse=";",FUN.VALUE=character(1))),file.path(nlp_out,"feature_sets.csv"),row.names=FALSE)
+write.csv(validation_nlp,file.path(nlp_out,"validation_arms.csv"),row.names=FALSE)
+write.csv(nlp_results,file.path(nlp_out,"selected_test_comparison.csv"),row.names=FALSE)
+write.csv(cbind(test[c("listing_id","price_hkd")],setNames(as.data.frame(nlp_predictions),model_names)),file.path(nlp_out,"test_predictions.csv"),row.names=FALSE)
+saveRDS(nlp_models,file.path(nlp_out,"models.rds"))
+write.csv(data.frame(file=c("features","review_input","labels"),md5=unname(tools::md5sum(c(
+ file.path(handoff,"outputs/LLM_listing_features.csv"),file.path(handoff,"outputs/LLM_input.rds"),
+ file.path(handoff,"outputs/LLM_review_labels.csv"))))),file.path(nlp_out,"input_checksums.csv"),row.names=FALSE)
+plot_nlp<-rbind(data.frame(model=model_names,version="Structured",R2=optimized$R2),
+ data.frame(model=model_names,version="Validation-selected",R2=nlp_results$R2))
+save_plot(ggplot(plot_nlp,aes(model,R2,color=version,group=version))+geom_point(size=3)+
+ geom_line()+labs(title="NLP incremental test: same listings",x=NULL,y="Test R-squared")+
+ theme(axis.text.x=element_text(angle=15,hjust=1)),"nlp_comparison")
+```
+
+The input contains **`r nrow(review_input$reviews)`** sampled reviews, with at most five per listing. Listings without reviews remain in the evaluation. Review labels do not have an independent human accuracy check, so they should be treated as imperfect signals.
+
+```{r base_nlp-reading, echo=FALSE, results='asis'}
+for(i in 1:3)cat(sprintf("**%s** selected **%s**: test R² **%.3f**, MAE **HKD %.2f**.\n\n",model_names[i],chosen[i],nlp_results$R2[i],nlp_results$MAE[i]))
+```
+
+Review coverage and review meaning are different signals. An improvement from having review information does not prove that sentiment itself improves pricing. The next section tests whether a stronger model benefits from these inputs.
+
+# Model 4: XGBoost
+
+XGBoost adds trees in sequence to correct remaining prediction errors. It can learn complex attribute relationships, but extra complexity is useful only if it improves validation and test results.
+
+```{r boost_setup, include=FALSE}
+suppressWarnings(Sys.setlocale("LC_CTYPE","en_US.UTF-8"))
+knitr::opts_chunk$set(warning=FALSE,message=FALSE,fig.width=12,fig.height=5)
+library(xgboost)
+library(ggplot2)
+set.seed(20261118)
+out <- "ML_price_outputs/boosting_optimization"
+dir.create(out,recursive=TRUE,showWarnings=FALSE)
+numeric_vars <- c("accommodates","bedrooms","beds","bathrooms","minimum_nights",
+ "number_of_reviews","review_scores_rating","is_superhost","has_wifi",
+ "has_air_conditioning","has_kitchen","has_washer","has_elevator",
+ "has_workspace","has_self_checkin","quote_nights","quote_lead_days",
+ "latitude","longitude","host_listing_count","number_of_reviews_ltm")
+factor_vars <- c("district","room_type","quote_checkin_month","property_type","bathroom_type")
+
+prep_fit <- function(a) {
+  med<-sapply(a[numeric_vars],function(x) {z<-median(x[is.finite(x)],na.rm=TRUE);if(is.finite(z)) z else 0})
+  cats<-lapply(a[factor_vars],function(x) {
+    x[is.na(x)]<-"Unknown"; tb<-sort(table(x),decreasing=TRUE)
+    list(keep=names(tb)[tb>=20],ref=names(tb)[1])
+  })
+  list(med=med,cats=cats)
+}
+
+prep_apply <- function(a,p) {
+  z<-a
+  for(v in numeric_vars) {
+    missing<-!is.finite(z[[v]]); z[[paste0(v,"_NA")]]<-as.integer(missing)
+    z[[v]][missing]<-p$med[[v]]
+  }
+  for(v in factor_vars) {
+    rule<-p$cats[[v]]; x<-z[[v]]; x[is.na(x)]<-"Unknown"
+    x[!x %in% rule$keep]<-rule$ref
+    z[[v]]<-factor(x,levels=unique(c(rule$ref,rule$keep)))
+  }
+  z
+}
+
+
+l <- read.csv("Cleaned_data/clean_listings.csv",fileEncoding="UTF-8-BOM",colClasses="character")
+split <- read.csv("ML_price_outputs/split.csv",colClasses="character")
+stopifnot(!anyDuplicated(l$listing_id),!anyDuplicated(split$listing_id))
+d <- l[match(split$listing_id,l$listing_id),];stopifnot(identical(d$listing_id,split$listing_id))
+d$split <- split$split
+for(v in c("price_hkd",numeric_vars))d[[v]]<-as.numeric(d[[v]])
+nf<-read.csv("ML_price_outputs/nlp_extension/enriched_listing_features.csv",colClasses="character")
+stopifnot(!anyDuplicated(nf$listing_id),all(d$listing_id %in% nf$listing_id))
+for(v in setdiff(names(nf),"listing_id"))nf[[v]]<-as.numeric(nf[[v]])
+fs<-read.csv("ML_price_outputs/nlp_extension/feature_sets.csv",na.strings="",stringsAsFactors=FALSE)
+arm_names<-c("Structured","Coverage_Recency","Experience_Focused","Full_Engineered")
+arms<-setNames(lapply(arm_names,function(a){s<-fs$features[fs$arm==a];if(is.na(s))character() else strsplit(s,";",fixed=TRUE)[[1]]}),arm_names)
+make_matrix<-function(a,b,features){
+ p<-prep_fit(a);aa<-prep_apply(a,p);bb<-prep_apply(b,p)
+ vs<-c(numeric_vars,factor_vars,paste0(numeric_vars,"_NA"))
+ vs<-vs[sapply(aa[vs],function(x)length(unique(x))>1)]
+ form<-reformulate(vs)
+ xa<-model.matrix(form,aa)[,-1,drop=FALSE];xb<-model.matrix(form,bb)[,-1,drop=FALSE]
+ if(length(features)){
+  na<-as.matrix(nf[match(a$listing_id,nf$listing_id),features,drop=FALSE]);nb<-as.matrix(nf[match(b$listing_id,nf$listing_id),features,drop=FALSE])
+  xa<-cbind(xa,na);xb<-cbind(xb,nb)
+ }
+ xa[!is.finite(xa)]<-NA_real_;xb[!is.finite(xb)]<-NA_real_
+ list(a=xa,b=xb,prep=p,formula=form,features=features)
+}
+tr<-d[d$split=="train",];va<-d[d$split=="validation",];te<-d[d$split=="test",]
+metric<-function(y,p)data.frame(n=length(y),MAE=mean(abs(y-p)),RMSE=sqrt(mean((y-p)^2)),R2=1-sum((y-p)^2)/sum((y-mean(y))^2))
+```
+
+We compare **48** combinations of settings and feature groups. Validation error selects the input group and number of trees. Test data are used only after this choice; they are not used to adjust settings.
+
+```{r boost_search, cache=FALSE}
+grid<-data.frame(max_depth=c(3,4,5,6,7,8,4,5,6,7,5,6),
+ eta=c(.03,.03,.03,.03,.03,.03,.05,.05,.05,.05,.02,.02),
+ min_child_weight=c(5,5,5,5,5,10,15,15,15,15,25,25),
+ lambda=c(5,5,5,5,5,10,15,15,15,15,30,30),
+ alpha=c(0,0,0,0,0,1,1,1,1,1,3,3),
+ subsample=c(.85,.85,.85,.85,.85,.85,1,1,1,1,.8,.8),
+ colsample_bytree=c(.85,.85,.85,.85,.85,.85,.8,.8,.8,.8,.7,.7))
+results<-list()
+for(arm in names(arms)){
+ z<-make_matrix(tr,va,arms[[arm]])
+ da<-xgb.DMatrix(z$a,label=tr$price_hkd);db<-xgb.DMatrix(z$b,label=va$price_hkd)
+ for(i in seq_len(nrow(grid))){
+  par<-c(as.list(grid[i,]),list(objective="reg:squarederror",eval_metric="rmse",tree_method="hist",nthread=2,seed=20261118))
+  fit<-xgb.train(params=par,data=da,nrounds=2000,evals=list(validation=db),early_stopping_rounds=100,verbose=0)
+  lg<-attr(fit,"evaluation_log");best<-which.min(lg$validation_rmse)
+  results[[length(results)+1]]<-cbind(data.frame(arm=arm,config=i,rounds=best,validation_RMSE=lg$validation_rmse[best]),grid[i,])
+  write.csv(do.call(rbind,results),file.path(out,"validation_search.csv"),row.names=FALSE)
+ }
+}
+search<-do.call(rbind,results);chosen<-search[which.min(search$validation_RMSE),]
+knitr::kable(chosen,digits=3)
+```
+
+
+
+```{r boost_final_fit}
+dev<-d[d$split!="test",];z<-make_matrix(dev,te,arms[[chosen$arm]])
+par<-c(as.list(grid[chosen$config,]),list(objective="reg:squarederror",eval_metric="rmse",tree_method="hist",nthread=2,seed=20261118))
+fit<-xgb.train(params=par,data=xgb.DMatrix(z$a,label=dev$price_hkd),nrounds=chosen$rounds,verbose=0)
+pred<-predict(fit,z$b)
+base<-read.csv("ML_price_outputs/nlp_extension/selected_test_comparison.csv",check.names=FALSE)
+comparison<-rbind(base[c("model","n","MAE","RMSE","R2")],cbind(model="4 XGBoost",metric(te$price_hkd,pred)))
+write.csv(comparison,file.path(out,"test_comparison.csv"),row.names=FALSE)
+write.csv(chosen,file.path(out,"selected_configuration.csv"),row.names=FALSE)
+saveRDS(list(model=fit,preprocessing=z$prep,formula=z$formula,features=z$features,columns=colnames(z$a),configuration=chosen),file.path(out,"model.rds"))
+pd<-read.csv("ML_price_outputs/nlp_extension/test_predictions.csv",colClasses=c(listing_id="character"),check.names=FALSE)
+stopifnot(setequal(pd$listing_id,te$listing_id))
+pd[["4 XGBoost"]]<-pred[match(pd$listing_id,te$listing_id)]
+write.csv(pd,file.path(out,"test_predictions.csv"),row.names=FALSE)
+knitr::kable(comparison,digits=3)
+```
+
+## Results and practical meaning
+
+```{r boost_interpretation,results='asis'}
+x<-comparison[4,];rf<-comparison[3,]
+cat(sprintf("XGBoost achieves **R² %.3f**, **MAE HKD %.2f** and **RMSE HKD %.2f** on **%d** test listings. Its RMSE difference from random forest is **%+.2f HKD**. Validation selected **%s** inputs. This is a small change, not evidence of higher revenue.\n",x$R2,x$MAE,x$RMSE,x$n,x$RMSE-rf$RMSE,chosen$arm))
+```
+
+
+
+```{r boost_plots, fig.height=9}
+ids<-read.csv("ML_price_outputs/shared_plot_listing_ids.csv",colClasses="character")[[1]]
+plotdata<-do.call(rbind,lapply(comparison$model,function(m)data.frame(listing_id=pd$listing_id,actual=pd$price_hkd,predicted=pd[[m]],model=m)))
+p<-ggplot(plotdata[plotdata$listing_id %in% ids,],aes(actual,predicted,color=model))+geom_point(alpha=.32,size=1.3)+geom_abline(slope=1,intercept=0,linewidth=.9,linetype=2,color="grey30")+facet_wrap(~model,ncol=2,strip.position="bottom")+coord_equal()+theme_bw(base_size=12)+panel_caption_theme()+theme(legend.position="none")+labs(x="Observed HKD",y="Predicted HKD",title="Same test listings across all four models")
+print(p)
+ggsave(file.path(out,"prediction_panels.png"),p,width=12,height=9,dpi=180)
+```
+
+The panels reuse the same listing IDs. High-price errors still need manual review, especially when area, renovation and other quality details are missing.
+
+```{r boost_room_audit}
+room<-te$room_type[match(pd$listing_id,te$listing_id)]
+audit<-do.call(rbind,lapply(comparison$model,function(m)do.call(rbind,lapply(unique(room),function(r){ii<-room==r;cbind(model=m,room_type=r,metric(pd$price_hkd[ii],pd[[m]][ii]))}))))
+write.csv(audit,file.path(out,"room_type_audit.csv"),row.names=FALSE)
+knitr::kable(audit,digits=2)
+```
+
+
+
+```{r boost_room_text,results='asis'}
+a<-audit[audit$model=="4 XGBoost",]
+for(i in seq_len(nrow(a)))cat(sprintf("**%s**: **%d** listings, RMSE **HKD %.2f**.\n\n",a$room_type[i],a$n[i],a$RMSE[i]))
+```
+
+## Is the improvement reliable?
+
+A small improvement is not enough to justify replacing a working pricing process. We estimate how much the RMSE difference could vary when hosts are resampled.
+
+```{r boost_paired_uncertainty, results='asis'}
+set.seed(20261118)
+hosts<-te$host_id[match(pd$listing_id,te$listing_id)]
+groups<-split(seq_len(nrow(pd)),hosts)
+delta<-replicate(1000,{
+ ii<-unlist(groups[sample.int(length(groups),length(groups),replace=TRUE)],use.names=FALSE)
+ sqrt(mean((pd$price_hkd[ii]-pd[["4 XGBoost"]][ii])^2))-
+ sqrt(mean((pd$price_hkd[ii]-pd[["3 Random forest"]][ii])^2))
+})
+ci<-quantile(delta,c(.025,.975))
+write.csv(data.frame(lower=ci[1],upper=ci[2]),file.path(out,"paired_rmse_interval.csv"),row.names=FALSE)
+cat(sprintf("The 95%% interval for XGBoost minus random forest RMSE is **[%.2f, %.2f] HKD**. If it includes zero, the difference is uncertain. This check holds fitted models fixed.\n",ci[1],ci[2]))
+```
+
+The test set has been examined in earlier experiments. These results are exploratory and need a new date snapshot before deployment.
+
+# Model 5: A weighted blend
+
+The blend combines all four model predictions. We choose weights on validation data and keep them fixed for testing. Weights add to one, with a pre-set **1% minimum** for each model so that all four participate. This requirement can slightly reduce accuracy compared with allowing a zero weight.
+
+```{r blend_setup, include=FALSE}
+suppressWarnings(Sys.setlocale("LC_CTYPE","en_US.UTF-8"))
+knitr::opts_chunk$set(warning=FALSE,message=FALSE,fig.width=12,fig.height=5)
+library(xgboost)
+library(ggplot2)
+set.seed(20261118)
+out <- "ML_price_outputs/final_ensemble"
+dir.create(out,recursive=TRUE,showWarnings=FALSE)
+numeric_vars <- c("accommodates","bedrooms","beds","bathrooms","minimum_nights",
+ "number_of_reviews","review_scores_rating","is_superhost","has_wifi",
+ "has_air_conditioning","has_kitchen","has_washer","has_elevator",
+ "has_workspace","has_self_checkin","quote_nights","quote_lead_days",
+ "latitude","longitude","host_listing_count","number_of_reviews_ltm")
+factor_vars <- c("district","room_type","quote_checkin_month","property_type","bathroom_type")
+
+prep_fit <- function(a) {
+  med<-sapply(a[numeric_vars],function(x) {z<-median(x[is.finite(x)],na.rm=TRUE);if(is.finite(z)) z else 0})
+  cats<-lapply(a[factor_vars],function(x) {
+    x[is.na(x)]<-"Unknown"; tb<-sort(table(x),decreasing=TRUE)
+    list(keep=names(tb)[tb>=20],ref=names(tb)[1])
+  })
+  list(med=med,cats=cats)
+}
+
+prep_apply <- function(a,p) {
+  z<-a
+  for(v in numeric_vars) {
+    missing<-!is.finite(z[[v]]); z[[paste0(v,"_NA")]]<-as.integer(missing)
+    z[[v]][missing]<-p$med[[v]]
+  }
+  for(v in factor_vars) {
+    rule<-p$cats[[v]]; x<-z[[v]]; x[is.na(x)]<-"Unknown"
+    x[!x %in% rule$keep]<-rule$ref
+    z[[v]]<-factor(x,levels=unique(c(rule$ref,rule$keep)))
+  }
+  z
+}
+
+
+l <- read.csv("Cleaned_data/clean_listings.csv",fileEncoding="UTF-8-BOM",colClasses="character")
+split <- read.csv("ML_price_outputs/split.csv",colClasses="character")
+stopifnot(!anyDuplicated(l$listing_id),!anyDuplicated(split$listing_id))
+d <- l[match(split$listing_id,l$listing_id),];stopifnot(identical(d$listing_id,split$listing_id))
+d$split <- split$split
+for(v in c("price_hkd",numeric_vars))d[[v]]<-as.numeric(d[[v]])
+nf<-read.csv("ML_price_outputs/nlp_extension/enriched_listing_features.csv",colClasses="character")
+stopifnot(!anyDuplicated(nf$listing_id),all(d$listing_id %in% nf$listing_id))
+for(v in setdiff(names(nf),"listing_id"))nf[[v]]<-as.numeric(nf[[v]])
+fs<-read.csv("ML_price_outputs/nlp_extension/feature_sets.csv",na.strings="",stringsAsFactors=FALSE)
+arm_names<-c("Structured","Coverage_Recency","Experience_Focused","Full_Engineered")
+arms<-setNames(lapply(arm_names,function(a){s<-fs$features[fs$arm==a];if(is.na(s))character() else strsplit(s,";",fixed=TRUE)[[1]]}),arm_names)
+make_matrix<-function(a,b,features){
+ p<-prep_fit(a);aa<-prep_apply(a,p);bb<-prep_apply(b,p)
+ vs<-c(numeric_vars,factor_vars,paste0(numeric_vars,"_NA"))
+ vs<-vs[sapply(aa[vs],function(x)length(unique(x))>1)]
+ form<-reformulate(vs)
+ xa<-model.matrix(form,aa)[,-1,drop=FALSE];xb<-model.matrix(form,bb)[,-1,drop=FALSE]
+ if(length(features)){
+  na<-as.matrix(nf[match(a$listing_id,nf$listing_id),features,drop=FALSE]);nb<-as.matrix(nf[match(b$listing_id,nf$listing_id),features,drop=FALSE])
+  xa<-cbind(xa,na);xb<-cbind(xb,nb)
+ }
+ xa[!is.finite(xa)]<-NA_real_;xb[!is.finite(xb)]<-NA_real_
+ list(a=xa,b=xb,prep=p,formula=form,features=features)
+}
+tr<-d[d$split=="train",];va<-d[d$split=="validation",];te<-d[d$split=="test",]
+metric<-function(y,p)data.frame(n=length(y),MAE=mean(abs(y-p)),RMSE=sqrt(mean((y-p)^2)),R2=1-sum((y-p)^2)/sum((y-mean(y))^2))
+```
+
+## Learning the weights
+
+```{r blend_validation_predictions}
+models<-readRDS("ML_price_outputs/nlp_extension/models.rds")
+base_models<-readRDS("ML_price_outputs/models.rds")
+model_names<-c("1 Linear regression","2 Regression tree","3 Random forest","4 XGBoost")
+prep_pair<-function(a,b,features){
+ p<-prep_fit(a);aa<-prep_apply(a,p);bb<-prep_apply(b,p)
+ for(v in features){
+  av<-nf[[v]][match(a$listing_id,nf$listing_id)];bv<-nf[[v]][match(b$listing_id,nf$listing_id)]
+  med<-median(av[is.finite(av)],na.rm=TRUE);if(!is.finite(med))med<-0
+  av[!is.finite(av)]<-med;bv[!is.finite(bv)]<-med;aa[[v]]<-av;bb[[v]]<-bv
+ }
+ list(a=aa,b=bb)
+}
+vpred<-matrix(NA_real_,nrow(va),4,dimnames=list(NULL,model_names))
+for(m in 1:3){
+ z<-prep_pair(tr,va,models[[m]]$features)
+ if(m==1)f<-lm(formula(models[[m]]$model),data=z$a)
+ if(m==2)f<-rpart::rpart(formula(models[[m]]$model),data=z$a,method="anova",control=models[[m]]$model$control)
+ if(m==3)f<-ranger::ranger(formula(base_models$tree),data=z$a,num.trees=800,mtry=16,min.node.size=2,
+  sample.fraction=1,respect.unordered.factors="order",seed=20261116,num.threads=2)
+ vpred[,m]<-if(m==3)predict(f,data=z$b)$predictions else as.numeric(predict(f,z$b))
+}
+cfg<-read.csv("ML_price_outputs/boosting_optimization/selected_configuration.csv")
+z<-make_matrix(tr,va,arms[[cfg$arm]])
+par<-c(as.list(cfg[1,c("max_depth","eta","min_child_weight","lambda","alpha","subsample","colsample_bytree")]),
+ list(objective="reg:squarederror",eval_metric="rmse",tree_method="hist",nthread=2,seed=20261118))
+f<-xgb.train(params=par,data=xgb.DMatrix(z$a,label=tr$price_hkd),nrounds=cfg$rounds,verbose=0)
+vpred[,4]<-predict(f,z$b)
+stopifnot(all(is.finite(vpred)))
+weight_floor<-.01
+objective<-function(a){w<-c(a,1-sum(a));mean((va$price_hkd-as.vector(vpred%*%w))^2)}
+gradient<-function(a){e<-as.vector(vpred%*%c(a,1-sum(a)))-va$price_hkd
+ 2*colMeans(sweep(vpred[,1:3,drop=FALSE]-vpred[,4],1,e,"*"))}
+opt<-constrOptim(rep(.25,3),objective,gradient,ui=rbind(diag(3),-rep(1,3)),
+ ci=c(rep(weight_floor,3),-(1-weight_floor)),control=list(reltol=1e-11,maxit=3000))
+stopifnot(opt$convergence==0)
+w<-setNames(c(opt$par,1-sum(opt$par)),model_names)
+stopifnot(abs(sum(w)-1)<1e-10,all(w>=weight_floor-1e-7))
+weights<-data.frame(model=model_names,weight=as.numeric(w))
+write.csv(weights,file.path(out,"weights.csv"),row.names=FALSE)
+write.csv(cbind(va[c("listing_id","price_hkd")],as.data.frame(vpred,check.names=FALSE)),file.path(out,"validation_predictions.csv"),row.names=FALSE)
+saveRDS(list(weights=w,method="validation constrained least squares",minimum_weight=weight_floor),file.path(out,"ensemble_specification.rds"))
+knitr::kable(transform(weights,weight_percent=100*weight),digits=3)
+```
+
+
+
+```{r blend_weight_text,results='asis',echo=FALSE}
+cat(paste(sprintf("**%s: %.2f%%**",weights$model,100*weights$weight),collapse="; "))
+cat(". These weights describe joint prediction performance, not causal contributions.\n")
+```
+
+## Final comparison on the same test listings
+
+```{r blend_test_comparison}
+pd<-read.csv("ML_price_outputs/boosting_optimization/test_predictions.csv",colClasses=c(listing_id="character"),check.names=FALSE)
+stopifnot(!anyDuplicated(pd$listing_id),setequal(pd$listing_id,te$listing_id))
+stopifnot(all(abs(pd$price_hkd-te$price_hkd[match(pd$listing_id,te$listing_id)])<1e-8))
+pd[["5 Weighted ensemble"]]<-as.vector(as.matrix(pd[model_names])%*%w)
+all_names<-c(model_names,"5 Weighted ensemble")
+comparison<-do.call(rbind,lapply(all_names,function(m)cbind(model=m,metric(pd$price_hkd,pd[[m]]))))
+write.csv(comparison,file.path(out,"test_comparison.csv"),row.names=FALSE)
+write.csv(pd,file.path(out,"test_predictions.csv"),row.names=FALSE)
+knitr::kable(comparison,digits=3)
+```
+
+
+
+```{r blend_result_text,results='asis',echo=FALSE}
+b<-comparison[5,];r<-comparison[3,];x<-comparison[4,]
+cat(sprintf("The blend achieves **R² %.3f**, **MAE HKD %.2f** and **RMSE HKD %.2f** across **%d** listings. Compared with XGBoost, RMSE changes by **%+.2f HKD**. Judge this gain against operating and maintenance costs.\n",b$R2,b$MAE,b$RMSE,b$n,b$RMSE-x$RMSE))
+```
+
+## Visual comparison
+
+```{r blend_figure_setup,include=FALSE}
+colors<-setNames(c("#0072B2","#D55E00","#009E73","#8E63B6","#202020"),all_names)
+long<-do.call(rbind,lapply(all_names,function(m)data.frame(listing_id=pd$listing_id,actual=pd$price_hkd,predicted=pd[[m]],model=m)))
+long$model<-factor(long$model,levels=all_names);long$residual<-long$actual-long$predicted
+ids<-read.csv("ML_price_outputs/shared_plot_listing_ids.csv",colClasses="character")[[1]]
+stopifnot(length(unique(ids))==350,all(ids %in% pd$listing_id))
+shown<-long[long$listing_id %in% ids,]
+plot_theme<-theme_bw(base_size=11)+panel_caption_theme()+theme(legend.position="none",panel.grid.minor=element_blank())
+save_plot<-function(p,name,width=20,height=4.8){print(p);ggsave(file.path(out,paste0(name,".png")),p,width=width,height=height,dpi=180);ggsave(file.path(out,paste0(name,".pdf")),p,width=width,height=height)}
+```
+
+
+
+```{r blend_predictions,fig.width=20,fig.height=4.8,out.width='100%'}
+p<-ggplot(shown,aes(actual,predicted,color=model))+geom_point(alpha=.35,size=1.1)+
+ geom_abline(slope=1,intercept=0,linewidth=.9,linetype=2,color="grey25")+
+ facet_wrap(~model,nrow=1,strip.position="bottom")+scale_color_manual(values=colors)+coord_equal()+plot_theme+
+ labs(title="Observed versus predicted price",subtitle="Same 350 test listings in every panel; metrics use the full test set",x="Observed HKD",y="Predicted HKD")
+save_plot(p,"prediction_horizontal")
+```
+
+
+
+```{r blend_prediction_text,results='asis',echo=FALSE}
+cat(sprintf("All five panels show the same **350** listings. Above the diagonal means overprediction. Full-test MAE is **HKD %.2f** for the blend and **HKD %.2f** for XGBoost.\n",comparison$MAE[5],comparison$MAE[4]))
+```
+
+
+
+```{r blend_residuals,fig.width=20,fig.height=4.8,out.width='100%'}
+p<-ggplot(shown,aes(predicted,residual,color=model))+geom_point(alpha=.3,size=1.1)+
+ geom_hline(yintercept=0,linewidth=.8,linetype=2)+geom_smooth(method="loess",formula=y~x,se=FALSE,color="#E64B35",linewidth=1.2)+
+ facet_wrap(~model,nrow=1,strip.position="bottom")+scale_color_manual(values=colors)+plot_theme+
+ labs(title="Residual structure",subtitle="Positive residual = underprediction; red curve is descriptive",x="Predicted HKD",y="Actual minus predicted (HKD)")
+save_plot(p,"residual_horizontal")
+```
+
+
+
+```{r blend_residual_text,results='asis',echo=FALSE}
+rmean<-colMeans(sapply(all_names,function(m)pd$price_hkd-pd[[m]]))
+cat(sprintf("The blend has a mean residual of **%+.2f HKD**, but RMSE is still **HKD %.2f**. Positive and negative errors can cancel; a small average bias does not mean each price is reliable.\n",rmean[5],comparison$RMSE[5]))
+```
+
+
+
+```{r blend_metric_panels,fig.width=16,fig.height=5,out.width='100%'}
+md<-do.call(rbind,lapply(c("R2","MAE","RMSE"),function(k)data.frame(model=all_names,metric=k,value=comparison[[k]])))
+md$model<-factor(md$model,levels=rev(all_names));md$metric<-factor(md$metric,levels=c("R2","MAE","RMSE"))
+p<-ggplot(md,aes(value,model,color=model))+geom_point(size=3)+geom_text(aes(label=round(value,3)),hjust=-.2,size=3.2)+
+ facet_wrap(~metric,nrow=1,scales="free_x",strip.position="bottom")+scale_color_manual(values=colors)+scale_x_continuous(expand=expansion(mult=c(.08,.25)))+plot_theme+
+ labs(title="Test metrics: R2 higher is better; MAE and RMSE lower are better",x="Metric value (MAE / RMSE in HKD)",y=NULL)
+save_plot(p,"metrics_horizontal",16,5)
+```
+
+
+
+```{r blend_metric_text,results='asis',echo=FALSE}
+cat(sprintf("Higher R² and lower MAE/RMSE are better. Relative to XGBoost, the blend changes R² by **%+.4f** and MAE by **%+.2f HKD**. These are prediction improvements, not measured business returns.\n",comparison$R2[5]-comparison$R2[4],comparison$MAE[5]-comparison$MAE[4]))
+```
+
+## Room-type checks
+
+```{r blend_room_audit,fig.width=18,fig.height=5,out.width='100%'}
+room<-te$room_type[match(pd$listing_id,te$listing_id)]
+audit<-do.call(rbind,lapply(all_names,function(m)do.call(rbind,lapply(unique(room),function(r){ii<-room==r;cbind(model=m,room_type=r,metric(pd$price_hkd[ii],pd[[m]][ii]))}))))
+audit$model<-factor(audit$model,levels=rev(all_names))
+write.csv(audit,file.path(out,"room_type_audit.csv"),row.names=FALSE)
+p<-ggplot(audit,aes(RMSE,model,color=model))+geom_point(size=2.8)+geom_text(aes(label=sprintf("%.0f (n=%d)",RMSE,n)),hjust=-.12,size=3)+
+ facet_wrap(~room_type,nrow=1,strip.position="bottom")+scale_color_manual(values=colors)+scale_x_continuous(expand=expansion(mult=c(.05,.35)))+plot_theme+
+ labs(title="Room-type error audit",x="RMSE (HKD)",y=NULL)
+save_plot(p,"room_audit_horizontal",18,5)
+```
+
+
+
+```{r blend_audit_text,results='asis',echo=FALSE}
+a<-audit[audit$model==all_names[5],]
+cat(paste(sprintf("**%s**: n = **%d**, blend RMSE **HKD %.2f**",a$room_type,a$n,a$RMSE),collapse="; "))
+cat(". Hotel and shared rooms have small samples and need manual review.\n\n")
+set.seed(20261118)
+hosts<-te$host_id[match(pd$listing_id,te$listing_id)];groups<-split(seq_len(nrow(pd)),hosts)
+deltas<-replicate(1000,{ii<-unlist(groups[sample.int(length(groups),length(groups),replace=TRUE)],use.names=FALSE)
+ be<-sqrt(mean((pd$price_hkd[ii]-pd[[all_names[5]]][ii])^2))
+ sapply(model_names,function(m)be-sqrt(mean((pd$price_hkd[ii]-pd[[m]][ii])^2)))})
+intervals<-data.frame(reference=model_names,delta_RMSE=comparison$RMSE[5]-comparison$RMSE[1:4],lower=apply(deltas,1,quantile,.025),upper=apply(deltas,1,quantile,.975))
+write.csv(intervals,file.path(out,"paired_rmse_intervals.csv"),row.names=FALSE)
+cat(sprintf("The 95%% interval for blend minus XGBoost RMSE is **[%.2f, %.2f] HKD**. It excludes uncertainty from refitting and selecting weights; new data are still needed.\n",intervals$lower[4],intervals$upper[4]))
+```
+
+# Putting the results into practice
+
+Start each pricing review with comparable listings, then show the blended prediction and the four models' estimates. When peers are scarce or predictions disagree, ask an operator to review the listing. Model disagreement is a warning signal, not a confidence interval.
+
+Pilot the workflow on well-represented private rooms. Track review time and manual price changes first, then test actual booking conversion, occupancy and net revenue using comparable listings and dates. Entire homes, unusual prices and small room-type groups need stronger human oversight. Better prediction of asking prices does not establish higher profit.
+
+## Files and reproducibility
+
+Run `rmarkdown::render("Price_analysis_report.Rmd")` from the project folder. The HTML includes the figures and downloadable source. Inputs are in `Cleaned_data`; models, predictions and figures are saved in `ML_price_outputs`. Final five-model results are in `ML_price_outputs/final_ensemble`.
+
+## References
+
+James et al. An Introduction to Statistical Learning. https://www.statlearning.com/
+
+R regression trees (rpart). https://CRAN.R-project.org/package=rpart
+
+Breiman (2001). Random Forests. https://doi.org/10.1023/A:1010933404324
+
+Wright and Ziegler (2017). ranger. https://doi.org/10.18637/jss.v077.i01
+
+Chen and Guestrin (2016). XGBoost. https://doi.org/10.1145/2939672.2939785
+
+Breiman (1996). Stacked regressions. https://doi.org/10.1007/BF00117832
+
+Rosen (1974). Hedonic prices and implicit markets. https://doi.org/10.1086/260169
+
+R documentation: https://www.r-project.org/manuals.html
+
+ggplot2: https://ggplot2.tidyverse.org/
+
+R Markdown: https://bookdown.org/yihui/rmarkdown/
+
+## Software environment
+
+```{r unified_session}
+sessionInfo()
+```
+
+
+

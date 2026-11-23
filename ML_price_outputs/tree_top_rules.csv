@@ -1,0 +1,8 @@
+"node","rule"
+1,"root"
+2,"root AND room_type=Private room,Shared room"
+4,"root AND room_type=Private room,Shared room AND quote_nights>=17"
+5,"root AND room_type=Private room,Shared room AND quote_nights< 17"
+3,"root AND room_type=Entire home/apt"
+6,"root AND room_type=Entire home/apt AND accommodates< 2.5"
+7,"root AND room_type=Entire home/apt AND accommodates>=2.5"

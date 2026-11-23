@@ -1,0 +1,5 @@
+"model","weight"
+"1 Linear regression",0.0146937485620145
+"2 Regression tree",0.0100000000026094
+"3 Random forest",0.198525418857885
+"4 XGBoost",0.776780832577491

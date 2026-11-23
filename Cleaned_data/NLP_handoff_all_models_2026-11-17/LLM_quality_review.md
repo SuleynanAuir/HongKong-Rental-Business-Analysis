@@ -1,0 +1,15 @@
+# LLM extraction quality notes
+
+The 31-review pilot was selected only from the peer training subset and covered Chinese, English and potentially mixed/negative reviews. The assistant inspected these examples; this is not an independently human-annotated gold set, and no accuracy percentage is claimed.
+
+The first pilot exposed confusion between generic positivity and aspect sentiment. For example, overflowing rubbish was initially missed despite cleanliness praise; pre-arrival slow replies versus fast replies during the stay were initially reduced to positive host service. The prompt was clarified before any new predictive scores were computed. The clarified pilot identified both as mixed. Praise of a rooftop without any described scenery was no longer treated as a positive view. Small but adequate accommodation was distinguished from an explicit crampedness complaint.
+
+Errors and ambiguity remain. Pilot opaque_id 1345 describes a duvet too small for two people, yet the clarified output labels overall positive and comfort neutral. This likely under-represents the complaint. Opaque_id 9535 combines a problematic arrival with a successful resolution; mixed check-in is debatable compared with a negative label. These cases are retained, not hand-corrected selectively.
+
+Post-extraction inspection also found ambiguous non-evaluable classifications: opaque_id 59 is "ty" (possibly shorthand for thank you) and opaque_id 1752 is a thumbs-up emoji, both assigned overall=9. A positive interpretation is plausible. Thus the 60 non-evaluable labels are model outputs, not verified ground truth. They remain explicitly missing in overall sentiment proportions.
+
+During full extraction, strict schema checking rejected some batches. Diagnosis identified non-evaluable overall=9 values and occasional numeric arrays with too many elements. The final schema preserves 9 as non-evaluable, rather than recoding it as neutral. Batches still failing array-length checks were re-requested using explicitly named fields; ambiguous arrays were never silently truncated or shifted. Only previously rejected batches were retried; sentiment meanings of already valid records are unchanged. Failed attempts and their API usage are retained in outputs/strict_schema_failures and outputs/array_schema_failures. Thus response format differs for repaired batches; the semantic codebook is the same and every final record passes the same numeric schema checks. Prompt-format effects cannot be entirely excluded.
+
+For a formal submission, students should independently annotate a random multilingual subset using the frozen codebook, compare with the saved labels, report agreement and adjudicate disagreements. The present experiment evaluates predictive utility of machine-generated features; it does not establish sentiment classification accuracy.
+
+No price target or holdout performance was used to refine the extraction prompt. Input sample, codebook, prompts, cached responses and predictions are retained. API model versions may change, so the cached labels are the reproducible record of this run.
