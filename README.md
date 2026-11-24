@@ -1,6 +1,6 @@
-# bigdata for business analysis
+# HongKong Rental Business Analysis
 
-现在只使用一份源文件和一份报告：
+使用一份源文件和一份报告：
 
 - [Price_analysis_report.Rmd](Price_analysis_report.Rmd)：完整数据处理、模型训练、评价、可视化与文字分析。
 - [Price_analysis_report.html](Price_analysis_report.html)：统一阅读版，图片和完整 Rmd 源码内嵌；分享时只需这一个 HTML 文件，源码可从报告中下载。
