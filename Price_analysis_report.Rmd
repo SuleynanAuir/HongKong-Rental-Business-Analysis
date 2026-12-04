@@ -1,5 +1,5 @@
 ---
-title: "Hong Kong Short-Term Rentals: A Practical Pricing Report"
+title: "Hong Kong Rentals Business"
 output:
   html_document:
     toc: true
@@ -36,9 +36,7 @@ dir.create(out, showWarnings=FALSE)
 
 This report helps a Hong Kong rental management team set asking prices and identify listings that need review. The company is an illustrative business case, not the owner of these records.
 
-We compare linear regression, a regression tree, random forest, XGBoost and a weighted blend. The aim is to provide a reliable market reference, not to claim an optimal selling price or guaranteed revenue growth. The report first examines the three basic models, then adds prepared review features and the final blend.
-
-All prices are in HKD. We use listing attributes and existing review features; no LLM calls are made. Calendar availability is not treated as occupancy or revenue.
+We compare linear regression, a regression tree, random forest, XGBoost and a weighted blend. The aim is to provide a reliable market reference.
 
 ```{r base_read}
 read_clean <- function(name) {
@@ -73,9 +71,9 @@ knitr::kable(head(sort(table(l$district), decreasing=TRUE),18))
 rm(c,r); gc()
 ```
 
-The dataset is concentrated in Yau Tsim Mong, Wan Chai and Central & Western. These areas offer more comparable listings. A small number of records in another district means its pricing evidence is weaker, not that it has a small share of the real market.
+The dataset is concentrated in Yau Tsim Mong, Wan Chai and Central & Western. These areas offer more comparable listings. 
 
-## A shared data split
+## Data split
 
 ```{r base_sample}
 numeric_vars <- c("accommodates","bedrooms","beds","bathrooms","minimum_nights",
@@ -115,8 +113,6 @@ mean(test$host_id %in% train$host_id)
 ```
 
 We retain **`r nrow(d)`** listings. The split is approximately **60% training, 20% validation and 20% testing**, balanced by room type. Training fits the models; validation selects settings; the **`r nrow(test)`** test listings provide a common comparison. Final models are refitted on training plus validation data.
-
-Missing values and category handling are learned from the fitting data. Listings from the same host can appear in different sets, so the results do not establish performance for entirely new hosts.
 
 ```{r base_preprocess}
 prep_fit <- function(a) {
@@ -162,7 +158,7 @@ evaluate<-function(y,p) do.call(rbind,lapply(names(p),function(v)
 
 # Three basic models
 
-Linear regression explains price differences across observed attributes. The regression tree turns those differences into rules. Random forest averages many trees to provide a more flexible price reference. We choose settings using training and validation data, not test scores.
+Linear regression explains price differences across observed attributes. The regression tree turns those differences into rules. Random forest averages many trees to provide a more flexible price reference.
 
 ```{r base_machine-learning}
 stopifnot(requireNamespace("ranger",quietly=TRUE))
@@ -323,7 +319,7 @@ save_plot(ggplot(long,aes(predicted,residual))+geom_point(data=shared_points,aes
   labs(title="Residual structure",subtitle=plot_note,caption="Trend lines use the complete test set.",x="Predicted HKD",y="Actual minus predicted (HKD)"),"residual_structure")
 ```
 
-Residuals are actual prices minus predictions. Positive values indicate underpricing by the model. Large errors remain even when the average residual is near zero, so a good overall score does not justify automatic pricing for every listing.
+Residuals are actual prices minus predictions. Positive values indicate underpricing by the model. Large errors remain even when the average residual is near zero.
 
 ```{r base_room-error-plot, fig.width=10, fig.height=6}
 
@@ -379,7 +375,7 @@ ggsave(file.path(out,"diagnostics_grid.png"),p_diag,width=12,height=8,dpi=300)
 
 ## Reading the tree
 
-This diagram shows only the upper part of the fitted tree. The full tree makes the predictions; the shorter diagram makes the rules easier to explain.
+This diagram shows only the upper part of fitted tree.
 
 ```{r base_readable-tree, fig.width=16, fig.height=8, out.width="100%"}
 fr<-opt_tree$frame; ids<-as.integer(rownames(fr))
@@ -486,7 +482,7 @@ knitr::kable(paired,digits=3)
 write.csv(paired,file.path(out,"paired_rmse_differences.csv"),row.names=FALSE)
 ```
 
-Detailed error measures and uncertainty estimates are saved for review. The main business discussion focuses on MAE, RMSE and R².
+Detailed error measures and uncertainty estimates are saved for review. The main business discussion focuses on **MAE, RMSE and R²**.
 
 ```{r base_academic-figures, fig.width=12, fig.height=8, include=FALSE}
 p_ci<-ggplot(ci,aes(estimate,model,color=model))+
@@ -568,12 +564,12 @@ knitr::kable(rf_room[c("room_type","n","MAE","RMSE","R2")],digits=2,
 
 Among the first three models, random forest achieves **R² `r round(rf_row$R2,3)`** and **MAE HKD `r round(rf_row$MAE,2)`**. It is a useful reference engine, while regression and tree rules help explain decisions.
 
-# Do prepared review features help?
+# Test existing features describing review coverage
 
-We test existing features describing review coverage, recent feedback and guest experiences. They may capture missing information about cleanliness, noise or comfort. A review mentioning space or a view is not a verified measurement of floor area or scenery. Features and settings are selected on validation data.
+We test existing features describing review coverage, recent feedback and guest experiences. They may capture missing information about cleanliness, noise or comfort. 
 
 ```{r base_nlp-extension, warning=FALSE, message=FALSE}
-handoff<-file.path(params$data_dir,"NLP_handoff_all_models_2026-11-17")
+handoff<-file.path(params$data_dir,"nlp_processed")
 nf<-read.csv(file.path(handoff,"outputs/LLM_listing_features.csv"),colClasses="character",na.strings=c("","NA"))
 stopifnot(!anyDuplicated(nf$listing_id),setequal(nf$listing_id,d$listing_id))
 source_d<-read.csv(file.path(handoff,"data/source_project/Cleaned_data/clean_listings.csv"),fileEncoding="UTF-8-BOM",colClasses="character")
@@ -687,15 +683,15 @@ save_plot(ggplot(plot_nlp,aes(model,R2,color=version,group=version))+geom_point(
  theme(axis.text.x=element_text(angle=15,hjust=1)),"nlp_comparison")
 ```
 
-The input contains **`r nrow(review_input$reviews)`** sampled reviews, with at most five per listing. Listings without reviews remain in the evaluation. Review labels do not have an independent human accuracy check, so they should be treated as imperfect signals.
+The input contains **`r nrow(review_input$reviews)`** sampled reviews, with at most five per listing. Listings without reviews remain in the evaluation. Review labels do not have an independent human accuracy check, so they should be treated as imperfect signals. Review coverage and review meaning are different signals. An improvement from having review information does not prove that sentiment itself improves pricing. The next section tests whether a stronger model benefits from these inputs.
+
 
 ```{r base_nlp-reading, echo=FALSE, results='asis'}
 for(i in 1:3)cat(sprintf("**%s** selected **%s**: test R² **%.3f**, MAE **HKD %.2f**.\n\n",model_names[i],chosen[i],nlp_results$R2[i],nlp_results$MAE[i]))
 ```
 
-Review coverage and review meaning are different signals. An improvement from having review information does not prove that sentiment itself improves pricing. The next section tests whether a stronger model benefits from these inputs.
 
-# Model 4: XGBoost
+# Advanced Model: XGBoost
 
 XGBoost adds trees in sequence to correct remaining prediction errors. It can learn complex attribute relationships, but extra complexity is useful only if it improves validation and test results.
 
@@ -816,7 +812,7 @@ knitr::kable(comparison,digits=3)
 
 ```{r boost_interpretation,results='asis'}
 x<-comparison[4,];rf<-comparison[3,]
-cat(sprintf("XGBoost achieves **R² %.3f**, **MAE HKD %.2f** and **RMSE HKD %.2f** on **%d** test listings. Its RMSE difference from random forest is **%+.2f HKD**. Validation selected **%s** inputs. This is a small change, not evidence of higher revenue.\n",x$R2,x$MAE,x$RMSE,x$n,x$RMSE-rf$RMSE,chosen$arm))
+cat(sprintf("XGBoost achieves **R² %.3f**, **MAE HKD %.2f** and **RMSE HKD %.2f** on **%d** test listings. Its RMSE difference from random forest is **%+.2f HKD**. Validation selected **%s** inputs.",x$R2,x$MAE,x$RMSE,x$n,x$RMSE-rf$RMSE,chosen$arm))
 ```
 
 
@@ -845,7 +841,6 @@ a<-audit[audit$model=="4 XGBoost",]
 for(i in seq_len(nrow(a)))cat(sprintf("**%s**: **%d** listings, RMSE **HKD %.2f**.\n\n",a$room_type[i],a$n[i],a$RMSE[i]))
 ```
 
-## Is the improvement reliable?
 
 A small improvement is not enough to justify replacing a working pricing process. We estimate how much the RMSE difference could vary when hosts are resampled.
 
@@ -860,12 +855,12 @@ delta<-replicate(1000,{
 })
 ci<-quantile(delta,c(.025,.975))
 write.csv(data.frame(lower=ci[1],upper=ci[2]),file.path(out,"paired_rmse_interval.csv"),row.names=FALSE)
-cat(sprintf("The 95%% interval for XGBoost minus random forest RMSE is **[%.2f, %.2f] HKD**. If it includes zero, the difference is uncertain. This check holds fitted models fixed.\n",ci[1],ci[2]))
+cat(sprintf("The 95%% interval for XGBoost minus random forest RMSE is **[%.2f, %.2f] HKD**. If it includes zero, the difference is uncertain. This check holds fitted models fixed.",ci[1],ci[2]))
 ```
 
 The test set has been examined in earlier experiments. These results are exploratory and need a new date snapshot before deployment.
 
-# Model 5: A weighted blend
+# Model Blending: A weighted blend
 
 The blend combines all four model predictions. We choose weights on validation data and keep them fixed for testing. Weights add to one, with a pre-set **1% minimum** for each model so that all four participate. This requirement can slightly reduce accuracy compared with allowing a zero weight.
 
@@ -1106,15 +1101,16 @@ cat(sprintf("The 95%% interval for blend minus XGBoost RMSE is **[%.2f, %.2f] HK
 
 # Putting the results into practice
 
-Start each pricing review with comparable listings, then show the blended prediction and the four models' estimates. When peers are scarce or predictions disagree, ask an operator to review the listing. Model disagreement is a warning signal, not a confidence interval.
+Start each pricing review with comparable listings, then show the blended prediction and the four models' estimates. Model disagreement is a warning signal, not a confidence interval. Entire homes, unusual prices and small room-type groups need stronger human oversight. Better prediction of asking prices does not establish higher profit.
 
-Pilot the workflow on well-represented private rooms. Track review time and manual price changes first, then test actual booking conversion, occupancy and net revenue using comparable listings and dates. Entire homes, unusual prices and small room-type groups need stronger human oversight. Better prediction of asking prices does not establish higher profit.
+# Software environment
 
-## Files and reproducibility
+```{r unified_session}
+sessionInfo()
+```
 
-Run `rmarkdown::render("Price_analysis_report.Rmd")` from the project folder. The HTML includes the figures and downloadable source. Inputs are in `Cleaned_data`; models, predictions and figures are saved in `ML_price_outputs`. Final five-model results are in `ML_price_outputs/final_ensemble`.
 
-## References
+# References
 
 James et al. An Introduction to Statistical Learning. https://www.statlearning.com/
 
@@ -1136,11 +1132,6 @@ ggplot2: https://ggplot2.tidyverse.org/
 
 R Markdown: https://bookdown.org/yihui/rmarkdown/
 
-## Software environment
-
-```{r unified_session}
-sessionInfo()
-```
 
 
 
